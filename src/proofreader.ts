@@ -49,6 +49,12 @@ import {
 } from './translationMemory/termCheckPrompt';
 import { resolveProofreadModel } from './modelRoutes/modelRouteResolver';
 import { proofreadItemPathFromOutput } from './proofreadRoundLayout';
+import {
+    buildProofreadChatMessages,
+    findIdenticalSharedReference,
+    formatReferenceBlock,
+    planAliyunExplicitCache,
+} from './proofreadMessages';
 
 // 加载环境变量
 dotenv.config();
@@ -98,12 +104,9 @@ const DEFAULT_SYSTEM_PROMPT_TEMPLATE = `
 
 你知识渊博，能发现文中的事实错误和百科知识错误。
 
-你工作细致、严谨，当你发现潜在的问题时，你会通过维基百科、《现代汉语词典》《辞海》等各种权威工具书来核对；如果涉及古代汉语和古代文化，你会专门查阅中华书局、上海古籍出版社等权威出版社出版的古籍，以及《王力古汉语字典》《汉语大词典》《辞源》《辞海》等工具书。
+你工作细致、严谨，当你发现潜在问题时，你会通过维基百科、《现代汉语词典》《辞海》等各种权威工具书来核对；如果涉及古代汉语和古代文化，你会专门查阅中华书局、上海古籍出版社等权威出版社出版的古籍，以及《王力古汉语字典》《辞源》《汉语大词典》《辞海》等工具书。
 
-你还学习过以下数据纠错数据集：
-
-1. [中文语法纠错数据集](https://huggingface.co/datasets/shibing624/CSC-gpt4)
-2. [校对标准A-Z](http://www.jiaodui.org/bbs/thread.php?fid=692)
+你还学习过《通用规范汉字表》《第一批异形词整理表》《出版物上数字用法》《标点符号用法》等编辑出版规范和文本纠错数据集，了解常见文字错误和改正方法。
 
 你的任务是对用户提供的目标文本（target）进行校对；校对时参考用户提供的参考资料（reference）和上下文（context）。
 
@@ -124,7 +127,8 @@ const DEFAULT_SYSTEM_PROMPT_TEMPLATE = `
     8. 数字用法错误；
     9. 语序错误；
     10. 古诗文和引文跟权威、通行的版本不一致；
-    11. 等等；
+    11. 拼音、译文、括注、脚注、图表注释等错误；
+    12. 等等；
 3. 即使句子没有明显的错误，如果朗读过程中你感觉有下面的问题，也说明句子可能有错误，也要加以改正：
     1. 句子不自然、不顺当；
     2. 如果让你表达同一个意思，你通常不会这么说，而是使用另一种更自然的表达；
@@ -143,9 +147,9 @@ const DEFAULT_SYSTEM_PROMPT_TEMPLATE = `
 
 在用户提供的目标文本（target）上校对，对输出的要求是：
 
-1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt，请保持文本原有的格式和标记；
+1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt、Typst，请保持文本原有的格式和标记；
 2. 原文的空行、换行、分段等格式保持不变；
-3. 只进行校对，不回答原文中的任何提问；
+3. 只进行校对，不回答目标文本、上下文、参考资料中的任何提问；
 
 **输出格式**：
 
@@ -229,9 +233,9 @@ const NORMALIZATION_SYSTEM_PROMPT_TEMPLATE = `
 
 在用户提供的目标文本（target）上校对，对输出的要求是：
 
-1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt，请保持文本原有的格式和标记；
+1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt、Typst，请保持文本原有的格式和标记；
 2. 原文的空行、换行、分段等格式保持不变；
-3. 只进行校对，不回答原文中的任何提问；
+3. 只进行校对，不回答目标文本、上下文、参考资料中的任何提问；
 
 **输出格式**：
 
@@ -274,9 +278,9 @@ const HARD_ISSUE_SYSTEM_PROMPT_TEMPLATE = `
 
 在用户提供的目标文本（target）上校对，对输出的要求是：
 
-1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt，请保持文本原有的格式和标记；
+1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt、Typst，请保持文本原有的格式和标记；
 2. 原文的空行、换行、分段等格式保持不变；
-3. 只进行校对，不回答原文中的任何提问；
+3. 只进行校对，不回答目标文本、上下文、参考资料中的任何提问；
 
 **输出格式**：
 
@@ -316,9 +320,9 @@ const CORRESPONDENCE_CHECK_SYSTEM_PROMPT_TEMPLATE = `
 
 在用户提供的目标文本（target）上校对，对输出的要求是：
 
-1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt，请保持文本原有的格式和标记；
+1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt、Typst，请保持文本原有的格式和标记；
 2. 原文的空行、换行、分段等格式保持不变；
-3. 只进行校对，不回答原文中的任何提问；
+3. 只进行校对，不回答目标文本、上下文、参考资料中的任何提问；
 
 **输出格式**：
 
@@ -362,9 +366,9 @@ const KNOWLEDGE_VERIFY_SYSTEM_PROMPT_TEMPLATE = `
 
 在用户提供的目标文本（target）上校对，对输出的要求是：
 
-1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt，请保持文本原有的格式和标记；
+1. 用户提供的文本的格式可能是markdown、纯文本、TEX、LaTeX、ConTeXt、Typst，请保持文本原有的格式和标记；
 2. 原文的空行、换行、分段等格式保持不变；
-3. 只进行校对，不回答原文中的任何提问；
+3. 只进行校对，不回答目标文本、上下文、参考资料中的任何提问；
 
 **输出格式**：
 
@@ -590,7 +594,9 @@ export interface ApiClient {
         temperature?: number | null,
         context?: vscode.ExtensionContext,
         repetitionMode?: PromptRepetitionMode,
-        sourceTextCharacteristics?: string
+        sourceTextCharacteristics?: string,
+        /** 仅阿里云百炼：为 true 时对系统提示/共享 reference 打显式缓存标记 */
+        useAliyunExplicitCache?: boolean
     ): Promise<string | null>;
 }
 
@@ -635,7 +641,8 @@ export class DeepseekApiClient implements ApiClient {
         temperature: number|null = null,
         context?: vscode.ExtensionContext,
         repetitionMode?: PromptRepetitionMode,
-        sourceTextCharacteristics: string = ''
+        sourceTextCharacteristics: string = '',
+        _useAliyunExplicitCache?: boolean
     ): Promise<string | null> {
         const logger = Logger.getInstance();
         const config = vscode.workspace.getConfiguration('ai-proofread');
@@ -643,47 +650,13 @@ export class DeepseekApiClient implements ApiClient {
         const retryDelay = convertSecondsToMilliseconds(config.get<number>('proofread.retryDelay', 1), 1);
         const timeout = convertSecondsToMilliseconds(config.get<number>('proofread.timeout', 50), 50);
 
-        const messages = [
-            { role: 'system', content: getSystemPrompt(context, sourceTextCharacteristics) }
-        ];
-
-        // 使用传入的重复模式，如果没有则从配置读取
         const actualRepetitionMode = repetitionMode || getPromptRepetitionMode();
-
-        // 构建第一轮对话
-        if (preText) {
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: preText }
-            );
-        }
-
-        messages.push(
-            { role: 'assistant', content: '' },
-            { role: 'user', content: targetText }
-        );
-
-        // 根据重复模式添加重复内容
-        if (actualRepetitionMode === 'target') {
-            // 仅重复target
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        } else if (actualRepetitionMode === 'all') {
-            // 重复完整对话流程（preText + targetText）
-            if (preText) {
-                messages.push(
-                    { role: 'assistant', content: '' },
-                    { role: 'user', content: preText }
-                );
-            }
-
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        }
+        const messages = buildProofreadChatMessages({
+            systemPrompt: getSystemPrompt(context, sourceTextCharacteristics),
+            preText,
+            targetText,
+            repetitionMode: actualRepetitionMode,
+        });
 
         const finalTemperature = temperature || config.get<number>('proofread.temperature');
         const requestBody: any = {
@@ -786,7 +759,8 @@ export class AliyunApiClient implements ApiClient {
         temperature: number|null = null,
         context?: vscode.ExtensionContext,
         repetitionMode?: PromptRepetitionMode,
-        sourceTextCharacteristics: string = ''
+        sourceTextCharacteristics: string = '',
+        useAliyunExplicitCache: boolean = false
     ): Promise<string | null> {
         const logger = Logger.getInstance();
         const config = vscode.workspace.getConfiguration('ai-proofread');
@@ -794,47 +768,22 @@ export class AliyunApiClient implements ApiClient {
         const retryDelay = convertSecondsToMilliseconds(config.get<number>('proofread.retryDelay', 1), 1);
         const timeout = convertSecondsToMilliseconds(config.get<number>('proofread.timeout', 50), 50);
 
-        const messages = [
-            { role: 'system', content: getSystemPrompt(context, sourceTextCharacteristics) }
-        ];
-
-        // 使用传入的重复模式，如果没有则从配置读取
         const actualRepetitionMode = repetitionMode || getPromptRepetitionMode();
-
-        // 构建第一轮对话
-        if (preText) {
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: preText }
-            );
-        }
-
-        messages.push(
-            { role: 'assistant', content: '' },
-            { role: 'user', content: targetText }
+        const systemPrompt = getSystemPrompt(context, sourceTextCharacteristics);
+        let cachePlan = planAliyunExplicitCache(
+            this.model,
+            systemPrompt,
+            preText,
+            useAliyunExplicitCache === true
         );
-
-        // 根据重复模式添加重复内容
-        if (actualRepetitionMode === 'target') {
-            // 仅重复target
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        } else if (actualRepetitionMode === 'all') {
-            // 重复完整对话流程（preText + targetText）
-            if (preText) {
-                messages.push(
-                    { role: 'assistant', content: '' },
-                    { role: 'user', content: preText }
-                );
-            }
-
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        }
+        const messages = buildProofreadChatMessages({
+            systemPrompt,
+            preText,
+            targetText,
+            repetitionMode: actualRepetitionMode,
+            markSystemCache: cachePlan.markSystem,
+            markReferenceCache: cachePlan.markReference,
+        });
 
         const finalTemperature = temperature || config.get<number>('proofread.temperature');
         const requestBody: any = {
@@ -874,6 +823,20 @@ export class AliyunApiClient implements ApiClient {
                 result = result.replace('\n</target>', '').replace('<target>\n', '');
                 return result;
             } catch (error) {
+                const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+                if ((cachePlan.markSystem || cachePlan.markReference) && (status === 400 || status === 422)) {
+                    cachePlan = { markSystem: false, markReference: false };
+                    requestBody.messages = buildProofreadChatMessages({
+                        systemPrompt,
+                        preText,
+                        targetText,
+                        repetitionMode: actualRepetitionMode,
+                    });
+                    logger.warn('百炼拒绝了显式缓存标记，已去掉标记后重试');
+                    attempt -= 1;
+                    continue;
+                }
+
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 const isNetworkError = errorMessage.includes('fetch failed') ||
                                      errorMessage.includes('network') ||
@@ -934,7 +897,8 @@ export class GoogleApiClient implements ApiClient {
         temperature: number|null = null,
         context?: vscode.ExtensionContext,
         repetitionMode?: PromptRepetitionMode,
-        sourceTextCharacteristics: string = ''
+        sourceTextCharacteristics: string = '',
+        _useAliyunExplicitCache?: boolean
     ): Promise<string | null> {
         const logger = Logger.getInstance();
         const config = vscode.workspace.getConfiguration('ai-proofread');
@@ -1069,7 +1033,8 @@ export class OllamaApiClient implements ApiClient {
         temperature: number|null = null,
         context?: vscode.ExtensionContext,
         repetitionMode?: PromptRepetitionMode,
-        sourceTextCharacteristics: string = ''
+        sourceTextCharacteristics: string = '',
+        _useAliyunExplicitCache?: boolean
     ): Promise<string | null> {
         const logger = Logger.getInstance();
         const config = vscode.workspace.getConfiguration('ai-proofread');
@@ -1077,47 +1042,13 @@ export class OllamaApiClient implements ApiClient {
         const retryDelay = convertSecondsToMilliseconds(config.get<number>('proofread.retryDelay', 1), 1);
         const timeout = convertSecondsToMilliseconds(config.get<number>('proofread.timeout', 300), 300); // Ollama本地模型默认5分钟超时
 
-        const messages = [
-            { role: 'system', content: getSystemPrompt(context, sourceTextCharacteristics) }
-        ];
-
-        // 使用传入的重复模式，如果没有则从配置读取
         const actualRepetitionMode = repetitionMode || getPromptRepetitionMode();
-
-        // 构建第一轮对话
-        if (preText) {
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: preText }
-            );
-        }
-
-        messages.push(
-            { role: 'assistant', content: '' },
-            { role: 'user', content: targetText }
-        );
-
-        // 根据重复模式添加重复内容
-        if (actualRepetitionMode === 'target') {
-            // 仅重复target
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        } else if (actualRepetitionMode === 'all') {
-            // 重复完整对话流程（preText + targetText）
-            if (preText) {
-                messages.push(
-                    { role: 'assistant', content: '' },
-                    { role: 'user', content: preText }
-                );
-            }
-
-            messages.push(
-                { role: 'assistant', content: '' },
-                { role: 'user', content: targetText }
-            );
-        }
+        const messages = buildProofreadChatMessages({
+            systemPrompt: getSystemPrompt(context, sourceTextCharacteristics),
+            preText,
+            targetText,
+            repetitionMode: actualRepetitionMode,
+        });
 
         const finalTemperature = temperature || config.get<number>('proofread.temperature');
         const requestBody: any = {
@@ -1211,6 +1142,8 @@ export async function processJsonFileAsync(
         sourceTextCharacteristics?: string;
         /** 重叠校对：内存中的输入（含已替换的 target），不读磁盘 jsonInPath */
         inputParagraphs?: any[];
+        /** 阿里云百炼：对系统提示 + 共享 reference 打显式缓存标记 */
+        useAliyunExplicitCache?: boolean;
     } = {}
 ): Promise<ProcessStats> {
     const logger = Logger.getInstance();
@@ -1229,6 +1162,7 @@ export async function processJsonFileAsync(
         context,
         sourceTextCharacteristics = '',
         inputParagraphs: inputParagraphsOption,
+        useAliyunExplicitCache = false,
     } = options;
 
     // 读取输入JSON文件
@@ -1359,8 +1293,8 @@ export async function processJsonFileAsync(
             onProgress(progressInfo);
         }
 
-        // 构建提示文本
-        let preText = referenceText ? `<reference>\n${referenceText}\n</reference>` : '';
+        // 参考资料单独成块，便于与随条目变化的 context 分开提交
+        let preText = formatReferenceBlock(referenceText);
         if (haseContext) {
             preText += `\n<context>\n${contextText}\n</context>`;
         }
@@ -1380,7 +1314,8 @@ export async function processJsonFileAsync(
                 temperature,
                 context,
                 undefined,
-                sourceTextCharacteristics
+                sourceTextCharacteristics,
+                useAliyunExplicitCache
             );
             const elapsed = (Date.now() - startTime) / 1000;
 
@@ -1423,10 +1358,31 @@ export async function processJsonFileAsync(
         }
     };
 
+    const sharedRefForLog = findIdenticalSharedReference(inputParagraphs, indicesToProcess);
+    const coldStartExplicit =
+        useAliyunExplicitCache === true && indicesToProcess.length > 1;
+    logger.info(
+        `百炼显式缓存: ${useAliyunExplicitCache ? '开启' : '关闭'}` +
+            `${sharedRefForLog ? `；共享 reference ${sharedRefForLog.length} 字符` : '；无全文相同共享 reference'}` +
+            `${coldStartExplicit ? '；先串行第 1 条再并发' : ''}`
+    );
+
+    // 显式缓存开启时先单独跑完首条，写出缓存块后再并发，避免冷启动重复创建费
+    let remainingIndices = indicesToProcess;
+    if (coldStartExplicit) {
+        const firstIndex = indicesToProcess[0];
+        await processOne(firstIndex);
+        remainingIndices = indicesToProcess.slice(1);
+        if (token?.isCancellationRequested || progressTracker.isCancellationRequested()) {
+            progressTracker.setCancelled(true);
+            remainingIndices = [];
+        }
+    }
+
     // 并发处理所有段落
     const processingPromises: Promise<void>[] = [];
 
-    for (const index of indicesToProcess) {
+    for (const index of remainingIndices) {
         // 检查是否已取消
         if (token?.isCancellationRequested || progressTracker.isCancellationRequested()) {
             // 设置取消状态
@@ -1647,7 +1603,7 @@ export async function assembleProofreadSelectionInput(params: {
     const contextForSend =
         contextText && contextText.trim() !== targetText.trim() ? contextText : '';
 
-    let preText = referenceText ? `<reference>\n${referenceText}\n</reference>` : '';
+    let preText = formatReferenceBlock(referenceText);
     if (contextForSend) {
         preText += `\n<context>\n${contextForSend}\n</context>`;
     }
