@@ -19,6 +19,12 @@ export type TranslateInjectConfig = {
     /** 翻译专用温度；未配置则 undefined，调用方回退校对温度 */
     temperature?: number;
     warnIfNoStyleSample: boolean;
+    /** 串行批译时是否注入高置信 candidate（标注 status=candidate） */
+    injectCandidates: boolean;
+    /** candidate 注入的最低 weight */
+    injectCandidateMinWeight: number;
+    /** 同形同译 candidate 在强化后 weight≥此值则自动升为 approved；0=关闭 */
+    autoApproveMinWeight: number;
 };
 
 export function readTranslateInjectConfig(
@@ -49,6 +55,11 @@ export function readTranslateInjectConfig(
         targetLang: String(config.get<string>('translate.targetLang', 'zh-Hans') ?? 'zh-Hans').trim(),
         temperature,
         warnIfNoStyleSample: config.get<boolean>('translate.warnIfNoStyleSample', true) ?? true,
+        injectCandidates: config.get<boolean>('translationMemory.injectCandidates', true) ?? true,
+        injectCandidateMinWeight:
+            config.get<number>('translationMemory.injectCandidateMinWeight', 5) ?? 5,
+        autoApproveMinWeight:
+            config.get<number>('translationMemory.autoApproveMinWeight', 8) ?? 8,
     };
 }
 

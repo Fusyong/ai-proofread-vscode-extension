@@ -77,7 +77,7 @@ export async function executeDictQuery(params: {
             const baseTerm = normalizeDictCandidate(c) || sanitizeLookupTerm(c);
             if (!baseTerm) continue;
 
-            const execLookup = async (term: string): Promise<number> => {
+            const execLookup = async (term: string, redirectDepth = 0): Promise<number> => {
                 if (params.lookupsBudget.used + lookupsUsed >= params.lookupsBudget.max) return 0;
                 lookupsUsed++;
                 let rawHits: Awaited<ReturnType<typeof client.lookupMany>> = [];
@@ -94,14 +94,28 @@ export async function executeDictQuery(params: {
                 }
                 if (rawHits.length === 0) return 0;
 
+                // MDX 简繁/异名跳转：@@@LINK=目标词头
+                if (redirectDepth < 1 && rawHits.length === 1) {
+                    const stripped0 = stripHtmlToText(rawHits[0].definition).trim();
+                    const link = stripped0.match(/^@@@LINK\s*=\s*(.+)$/i)?.[1]?.trim();
+                    if (link && link !== term) {
+                        const followed = await execLookup(link, redirectDepth + 1);
+                        if (followed > 0) return followed;
+                    }
+                }
+
+                let added = 0;
                 for (const h of rawHits) {
                     const stripped = stripHtmlToText(h.definition);
+                    // 未成功跟随的纯跳转条目无核查价值，跳过
+                    if (/^@@@LINK\s*=/i.test(stripped.trim())) continue;
                     const cleanedRaw = cleanDictDefinition({
                         text: stripped,
                         dictId: h.dictId,
                         tags: dict.tags,
                     });
                     const cleaned = limitCleanText(cleanedRaw, maxDefinitionChars);
+                    if (!cleaned.trim()) continue;
                     const digest = digestSha1(`${h.matchedKey}\n${cleaned}`);
                     if (seenDigest.has(digest)) continue;
                     const beginTag = buildLocalDictEntryBeginTag(digest);
@@ -133,8 +147,9 @@ export async function executeDictQuery(params: {
                         block,
                         relevance: Math.max(0, Math.min(1, lit * 0.55 + sense * 0.45)),
                     });
+                    added++;
                 }
-                return rawHits.length;
+                return added;
             };
 
             const n = await execLookup(baseTerm);

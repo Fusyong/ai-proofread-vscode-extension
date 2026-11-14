@@ -2,6 +2,7 @@ import type { ResolvedLocalDictConfigItem } from '../localDict/dictConfig';
 import type {
     ReferencePrepIntent,
     ReferencePrepPlan,
+    ReferencePrepPlanQuery,
     ReferencePrepRound,
     ReferenceSourceId,
     RetrievalUnit,
@@ -17,11 +18,12 @@ export function buildReferencePrepMultiRoundAddendum(continuation?: boolean): st
         '多轮规划（必须遵守）：',
         '- 用户会提供 prior_plans（此前各轮已规划的 query）与 corpus_summary（已命中摘要）。',
         '- 禁止重复 prior_plans 中已出现的主题：同一专名/术语换别名、换 patterns 排列、微调 wiki 词均视为重复，勿再生成。',
+        '- 首轮且 corpus_summary 为「(尚无)」时：禁止 sufficient=true；必须至少给出 1 个 query（词典专名、文献关键词，或在本地目录明显无关时用 wikipedia/web）。',
         '- 第 2 轮及以后：只补真正缺口；若无新缺口，设 sufficient=true 且 queries=[]。',
         '- 若 corpus 已有与 target 义项匹配的高相关 dict 或 wikipedia（见 coverage/snippet），对 entity_name 核查通常已足够，应 sufficient=true，勿再刷同一人名。',
         '- 同名多义须按 target 语境选型；勿为匹配义项再查一遍「确认用」变体 query。',
         '- 词条不要带书名号；dict.candidates 只写词头，勿加括号附注。',
-        '- 勿把检索 scopePaths 锁到与当前义项明显不符的目录。',
+        '- 勿把检索 scopePaths 锁到与当前义项明显不符的目录；catalog 目录/文件名与 target 主题不符时，宁可不写 scopePaths，并优先用 wikipedia/web（若已启用）补实体事实。',
     ];
     if (continuation) {
         base.push(
@@ -395,6 +397,160 @@ export function parseReferencePrepPlan(raw: string, allowedIntents: ReferencePre
             reason: typeof p.reason === 'string' ? p.reason : undefined,
         }));
     return { sufficient, queries, prune };
+}
+
+/**
+ * 若 grep.scopePaths 把「路径名已含检索词」的文献目录排除在外，则清空 scopePaths，避免锁死无关目录。
+ */
+export function sanitizeGrepScopePathsAgainstCatalog(params: {
+    plan: ReferencePrepPlan;
+    catalogRelPaths: string[];
+}): { plan: ReferencePrepPlan; cleared: number } {
+    let cleared = 0;
+    const files = params.catalogRelPaths.map((p) => p.replace(/\\/g, '/'));
+    const queries = params.plan.queries.map((q) => {
+        const scopes = q.grep?.scopePaths?.map((s) => s.replace(/\\/g, '/').replace(/\/$/, '')) ?? [];
+        if (!q.grep || scopes.length === 0) return q;
+        const needles = [
+            ...(q.grep.patterns ?? []),
+            ...(q.grep.searchPhrases ?? []),
+            ...(q.dict?.candidates ?? []),
+        ]
+            .map((s) => s.replace(/\s+/g, '').trim())
+            .filter((s) => s.length >= 2);
+        if (!needles.length) return q;
+        const relevant = files.filter((f) =>
+            needles.some((n) => f.includes(n) || n.includes(pathBasenameNoExt(f)))
+        );
+        if (!relevant.length) return q;
+        const covered = relevant.some((f) =>
+            scopes.some((s) => f === s || f.startsWith(s + '/') || s.startsWith(f + '/') || s === f)
+        );
+        if (covered) return q;
+        cleared += 1;
+        return {
+            ...q,
+            grep: { ...q.grep, scopePaths: undefined },
+        };
+    });
+    return { plan: { ...params.plan, queries }, cleared };
+}
+
+function pathBasenameNoExt(rel: string): string {
+    const base = rel.split('/').pop() ?? rel;
+    return base.replace(/\.(md|markdown|txt)$/i, '');
+}
+
+/**
+ * 规划未含 wikipedia 块时，为已启用的百科通道补一条（挂到首个实体 query 或新增）。
+ */
+export function ensureWikipediaCoverageInPlan(params: {
+    plan: ReferencePrepPlan;
+    target: string;
+    enabledSources: ReferenceSourceId[];
+    maxQueries: number;
+}): ReferencePrepPlan {
+    if (!params.enabledSources.includes('wikipedia')) return params.plan;
+    if (params.plan.queries.some((q) => q.wikipedia)) return params.plan;
+    // 优先 entity_name 词典专名，其次其他词典词头 / 短词；勿用整句引文
+    const fromEntityDict = params.plan.queries
+        .filter((q) => q.intent === 'entity_name' || q.intent === 'general_fact')
+        .flatMap((q) => q.dict?.candidates ?? []);
+    const fromOtherDict = params.plan.queries.flatMap((q) => q.dict?.candidates ?? []);
+    const fromTarget = extractFallbackSearchPhrases(params.target).filter(
+        (s) => s.trim().length >= 2 && s.trim().length <= 8
+    );
+    const preferred = [...fromEntityDict, ...fromOtherDict, ...fromTarget]
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2 && s.length <= 12);
+    const terms = [...new Set(preferred.length ? preferred : fromTarget)].slice(0, 3);
+    if (!terms.length) return params.plan;
+    const wiki = {
+        searchTerms: terms.slice(0, 2),
+        lang: 'zh' as const,
+        why: '补齐已启用的 wikipedia 通道',
+    };
+    const queries = params.plan.queries.map((q) => ({ ...q }));
+    const host =
+        queries.find((q) => q.intent === 'entity_name' || q.intent === 'general_fact') ?? queries[0];
+    if (host) {
+        host.wikipedia = wiki;
+        return { ...params.plan, queries };
+    }
+    if (queries.length >= params.maxQueries) return params.plan;
+    queries.push({
+        queryId: 'auto-wiki',
+        intent: 'entity_name',
+        priority: 0.7,
+        wikipedia: wiki,
+    });
+    return { ...params.plan, queries };
+}
+
+/**
+ * 首轮 corpus 为空且规划给出 empty/sufficient 时的确定性回退：
+ * 从 target 抽书名号/引号/专名片段，按已启用来源拼最少查询。
+ */
+export function buildEmptyCorpusFallbackPlan(params: {
+    target: string;
+    enabledSources: ReferenceSourceId[];
+    maxQueries: number;
+}): ReferencePrepPlan {
+    const terms = extractFallbackSearchPhrases(params.target).slice(0, 3);
+    const quoted = extractFallbackGrepPatterns(params.target);
+    const candidates = (quoted.length ? quoted : terms).slice(0, 3);
+    const queries: ReferencePrepPlanQuery[] = [];
+    const enabled = new Set(params.enabledSources);
+
+    if (candidates.length && (enabled.has('dict') || enabled.has('grep_md') || enabled.has('bm25') || enabled.has('vector'))) {
+        const q: ReferencePrepPlanQuery = {
+            queryId: 'fallback-q1',
+            intent: 'entity_name',
+            priority: 0.85,
+        };
+        if (enabled.has('dict')) {
+            q.dict = { dictId: null, candidates, why: '首轮空规划回退：专名/书名词典核查' };
+        }
+        if (enabled.has('grep_md') || enabled.has('bm25') || enabled.has('vector')) {
+            q.grep = {
+                patterns: candidates.slice(0, 4),
+                searchPhrases: terms.slice(0, 4),
+                unit: 'md_paragraph',
+            };
+        }
+        queries.push(q);
+    }
+
+    if (enabled.has('wikipedia') && candidates.length && queries.length < params.maxQueries) {
+        queries.push({
+            queryId: 'fallback-q-wiki',
+            intent: 'entity_name',
+            priority: 0.75,
+            wikipedia: {
+                searchTerms: candidates.slice(0, 3),
+                lang: 'zh',
+                why: '首轮空规划回退：本地文献可能无关时补百科',
+            },
+        });
+    }
+
+    if (enabled.has('web') && candidates.length && queries.length < params.maxQueries) {
+        queries.push({
+            queryId: 'fallback-q-web',
+            intent: 'general_fact',
+            priority: 0.65,
+            web: {
+                searchTerms: candidates.slice(0, 3),
+                why: '首轮空规划回退：网页事实补充',
+            },
+        });
+    }
+
+    return {
+        sufficient: false,
+        queries: queries.slice(0, params.maxQueries),
+        prune: [],
+    };
 }
 
 export function extractFallbackGrepPatterns(target: string): string[] {

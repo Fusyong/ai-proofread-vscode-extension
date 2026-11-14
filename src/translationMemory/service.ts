@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 import { recordConvertAcceptHistory } from '../workUnits/recordAcceptHistory';
-import type { ParseBitextResult } from './bitextCodec';
+import { isUsefulTermPair, type ParseBitextResult } from './bitextCodec';
 import { appendUnitToBitextIndex, buildSimilarBitextXml, clearBitextIndex } from './bitextIndex';
 import {
     clipInjectText,
     buildDirectionHintXml,
     readTranslateInjectConfig,
 } from './injectConfig';
+import { selectTermsForInject } from './injectSelect';
 import { loadTranslationMemory, saveTranslationMemory } from './persist';
 import {
     createEmptyActiveTm,
@@ -19,27 +20,13 @@ import {
     normalizeTmExample,
     normalizeTmTerm,
     type ActiveTranslationMemory,
-    type TmTerm,
 } from './schema';
-
-function termHitsUnit(term: TmTerm, unit: string): boolean {
-    if (!unit.includes(term.source)) {
-        return false;
-    }
-    return true;
-}
 
 /** 注入翻译记忆 XML（拼在 preText）；含可选相似句侧车 */
 export function buildTranslationMemoryXml(anchorUri: vscode.Uri, targetUnit: string): string {
     const cfg = readTranslateInjectConfig();
     const { active } = loadTranslationMemory(anchorUri);
-    const approved = active.terms.filter((t) => t.status === 'approved');
-    const hit = approved.filter((t) => termHitsUnit(t, targetUnit));
-    const rest = approved
-        .filter((t) => !hit.includes(t))
-        .sort((a, b) => b.weight - a.weight)
-        .slice(0, Math.max(0, cfg.termsTopN - hit.length));
-    const terms = [...hit, ...rest].slice(0, cfg.termsTopN);
+    const terms = selectTermsForInject(active.terms, targetUnit, cfg);
     const termBlock = clipInjectText(terms.map(formatTermLine).join('\n'), cfg.injectTermsMaxChars);
 
     const approvedEx = active.examples.filter((e) => e.status === 'approved').sort((a, b) => b.weight - a.weight);
@@ -89,7 +76,7 @@ export function mergeTranslationMemoryFromParsed(args: MergeTranslateMemoryArgs)
     for (const pair of parsed.terms) {
         const src = pair.source.trim();
         const tgt = pair.target.trim();
-        if (!src || !tgt) {
+        if (!src || !tgt || !isUsefulTermPair(src, tgt)) {
             continue;
         }
         const existing = active.terms.find((t) => t.source === src && t.status !== 'deprecated');
@@ -98,6 +85,14 @@ export function mergeTranslationMemoryFromParsed(args: MergeTranslateMemoryArgs)
                 existing.weight = Math.min(1000, existing.weight + 3);
                 existing.updatedAt = now;
                 if (approve && existing.status === 'candidate') {
+                    existing.status = 'approved';
+                } else if (
+                    !approve &&
+                    existing.status === 'candidate' &&
+                    cfg.autoApproveMinWeight > 0 &&
+                    existing.weight >= cfg.autoApproveMinWeight
+                ) {
+                    // 同形同译连续强化：升为 approved（串行批译一致性）
                     existing.status = 'approved';
                 }
             } else if (approve) {

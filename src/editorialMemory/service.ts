@@ -52,6 +52,7 @@ export async function buildEditorialMemoryXml(
     const documentId = getDocumentRelativeId(documentUri);
     const sel = typeof selectionStartLine === 'number' ? `L${selectionStartLine + 1}` : '';
 
+    // pending_review 仍注入但带 status 标记，避免模型当作已审定体例强改
     const g = clipText(active.global.map(formatMemoryEntryLine).join('\n'), INJECT_GLOBAL_MAX_CHARS);
     const cur = clipText(formatCurrentRoundsForPrompt(active.currentRounds), INJECT_CURRENT_ROUNDS_MAX_CHARS);
 

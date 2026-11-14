@@ -11,6 +11,9 @@ import { generateReferencePrepPlanJson } from '../referencePrepLlm';
 import { getReferencePrepScopeLlmConfig } from '../config';
 import type { ResourceScope } from '../schema';
 import { normalizeRelPath, relPathEqualsOrUnder } from '../../citation/pathNormalize';
+import { countTopLevelDirs } from './scopeTopo';
+
+export { countTopLevelDirs } from './scopeTopo';
 
 export interface ResolveResourceScopeParams {
     target: string;
@@ -34,6 +37,8 @@ function needsLlmScopeFilter(dicts: ResolvedLocalDictConfigItem[], catalog: Refe
     const cfg = getScopeConfig();
     if (dicts.length > cfg.dictCountThreshold) return true;
     if (catalog && catalog.files.length > cfg.fileCountThreshold) return true;
+    // 多个顶层主题目录：安徒生稿不应默认扫「唐诗鉴赏」等无关树
+    if (countTopLevelDirs(catalog) >= 2) return true;
     const maxDepth = Math.max(
         0,
         ...Object.keys(catalog?.dirSummary ?? {}).map((d) => d.split('/').length)
@@ -56,7 +61,8 @@ async function llmFilterScope(params: {
         '你是参考资料检索的资源范围筛选助手。',
         '只输出 JSON：{"dictIds":string[],"filePaths":string[],"excludePaths":string[],"headingPathsByFile":{file:string[]},"reason":string}',
         '从给定词典与参考资料目录中，选出与 target 最可能相关的子集；宁多勿漏关键资源。',
-        'filePaths 使用相对路径；excludePaths 为明确无关路径前缀。',
+        'filePaths 使用相对路径；excludePaths 为明确无关的顶层目录或路径前缀（如 target 为外国童话/现代译文时，应把「唐诗」「李白」等古典中文主题目录写入 excludePaths）。',
+        '若某一顶层目录与 target 主题明显无关，必须列入 excludePaths，不要只靠缩小 filePaths 而遗漏排除。',
     ].join('\n');
     const userPrompt = [
         'dicts:',

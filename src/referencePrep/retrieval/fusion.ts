@@ -3,19 +3,27 @@ import { unitKey } from '../grep/unitExpander';
 import { capHitsPerFile, dedupeHitsByOverlap, scoreAndSortHits } from './scoring';
 import { normalizeRelPath } from './grepNoise';
 
+/** 无文献路径的命中（dict 等）不得共用 unitKey('',0,0)，否则会被全部压成一条 */
+function fuseKey(h: CorpusHit): string {
+    if (h.source === 'wikipedia' || h.source === 'web') {
+        return `${h.source}:${h.pageUrl ?? h.digest}`;
+    }
+    if (h.source === 'dict') {
+        return `dict:${h.dictId ?? ''}:${h.matchedKey ?? h.digest}`;
+    }
+    const rel = h.relPath ?? h.file ?? '';
+    if (!rel) {
+        return `${h.source}:${h.digest || h.hitId}`;
+    }
+    return unitKey(rel, h.startLine ?? h.line ?? 0, h.endLine ?? h.line ?? 0);
+}
+
 export function fuseChannelHits(hits: CorpusHit[], target: string): CorpusHit[] {
     const byUnit = new Map<string, CorpusHit>();
     for (const h of hits) {
         if (h.relPath) h.relPath = normalizeRelPath(h.relPath);
         if (h.file) h.file = normalizeRelPath(h.file);
-        const key =
-            h.source === 'wikipedia' || h.source === 'web'
-                ? `${h.source}:${h.pageUrl ?? h.digest}`
-                : unitKey(
-                      h.relPath ?? h.file ?? '',
-                      h.startLine ?? h.line ?? 0,
-                      h.endLine ?? h.line ?? 0
-                  );
+        const key = fuseKey(h);
         const prev = byUnit.get(key);
         if (!prev) {
             byUnit.set(key, {

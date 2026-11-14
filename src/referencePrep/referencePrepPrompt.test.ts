@@ -5,8 +5,10 @@ import {
     extractFallbackSearchPhrases,
     buildCorpusSummary,
     buildPriorPlansSummary,
+    buildEmptyCorpusFallbackPlan,
     buildReferencePrepMultiRoundAddendum,
     buildReferencePrepUserPrompt,
+    ensureWikipediaCoverageInPlan,
 } from './referencePrepPrompt';
 import type { CorpusHit, ReferencePrepRound } from './schema';
 
@@ -77,6 +79,51 @@ describe('parseReferencePrepPlan', () => {
         const plan = parseReferencePrepPlan(raw, [...intents]);
         expect(plan.queries).toHaveLength(1);
         expect(plan.queries[0].web?.searchTerms).toEqual(['某史实']);
+    });
+});
+
+describe('buildEmptyCorpusFallbackPlan', () => {
+    it('builds dict/grep/wikipedia/web queries from book titles when corpus empty', () => {
+        const plan = buildEmptyCorpusFallbackPlan({
+            target: '《滕王阁诗》导读：王勃与滕王阁。',
+            enabledSources: ['dict', 'grep_md', 'bm25', 'vector', 'wikipedia', 'web'],
+            maxQueries: 4,
+        });
+        expect(plan.sufficient).toBe(false);
+        expect(plan.queries.length).toBeGreaterThan(0);
+        expect(plan.queries.some((q) => q.dict?.candidates?.includes('滕王阁诗'))).toBe(true);
+        expect(plan.queries.some((q) => q.wikipedia)).toBe(true);
+        expect(plan.queries.some((q) => q.web)).toBe(true);
+    });
+
+    it('mentions empty-corpus rule in multi-round addendum', () => {
+        const text = buildReferencePrepMultiRoundAddendum();
+        expect(text).toContain('corpus_summary 为「(尚无)」');
+        expect(text).toContain('禁止 sufficient=true');
+    });
+});
+
+describe('ensureWikipediaCoverageInPlan', () => {
+    it('injects wikipedia onto entity query when missing', () => {
+        const plan = ensureWikipediaCoverageInPlan({
+            plan: {
+                sufficient: false,
+                queries: [
+                    {
+                        queryId: 'q1',
+                        intent: 'entity_name',
+                        priority: 0.8,
+                        dict: { dictId: 'ciyuan3', candidates: ['滕王阁'] },
+                    },
+                ],
+                prune: [],
+            },
+            target: '滕王阁诗 王勃',
+            enabledSources: ['dict', 'wikipedia'],
+            maxQueries: 4,
+        });
+        expect(plan.queries[0].wikipedia?.searchTerms?.length).toBeGreaterThan(0);
+        expect(plan.queries[0].wikipedia?.searchTerms?.[0]).toBe('滕王阁');
     });
 });
 

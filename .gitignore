@@ -42,6 +42,9 @@ work
 temp
 tmp
 
+# Live 实测运行产物（fixtures 可提交；.run 为每次输出）
+scripts/live/.run/
+
 # 文档和资源文件（按需配置）
 test
 *.pdf

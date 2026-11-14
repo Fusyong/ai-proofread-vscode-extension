@@ -1,5 +1,6 @@
 import type { ActiveMemoryV2, ArchiveMemoryV2, CurrentRoundFlat, GlobalMemoryPatchOp, MemoryEntry } from './schemaV2';
 import { newRoundId, normalizeFlatBody, normalizeMemoryEntry } from './schemaV2';
+import { shouldPendingReviewProperName } from './properNameGuard';
 
 function clampWeight(w: number): number {
     return Math.max(0, Math.min(1000, Math.floor(w)));
@@ -72,6 +73,28 @@ export function applyGlobalOpsAndPushCurrentRound(params: {
                 if (findGlobalId(active, e.id) >= 0) {
                     break;
                 }
+                const same = active.global.find(
+                    (x) => x.original === e.original && x.changedTo === e.changedTo
+                );
+                if (same) {
+                    same.weight = clampWeight(same.weight + Math.max(3, e.weight || 3));
+                    // 再次确认同一改写：解除待审
+                    if (same.status === 'pending_review') {
+                        same.status = 'active';
+                    }
+                    break;
+                }
+                if (
+                    e.status !== 'pending_review' &&
+                    shouldPendingReviewProperName(e.original, e.changedTo)
+                ) {
+                    e.status = 'pending_review';
+                    e.weight = clampWeight(Math.min(e.weight || 5, 3));
+                    const tag = '【待审·专名】';
+                    if (!e.note || !e.note.includes('待审')) {
+                        e.note = e.note ? `${tag}${e.note}` : `${tag}需人工或跨段复核后再作强约束`;
+                    }
+                }
                 active.global.unshift(e);
                 break;
             }
@@ -87,6 +110,9 @@ export function applyGlobalOpsAndPushCurrentRound(params: {
                 const e = active.global.find((x) => x.id === op.id);
                 if (e) {
                     e.weight = clampWeight(op.weight);
+                    if (e.status === 'pending_review' && e.weight >= 8) {
+                        e.status = 'active';
+                    }
                 }
                 break;
             }
@@ -94,6 +120,9 @@ export function applyGlobalOpsAndPushCurrentRound(params: {
                 const e = active.global.find((x) => x.id === op.id);
                 if (e) {
                     e.weight = clampWeight(e.weight + op.delta);
+                    if (e.status === 'pending_review' && e.weight >= 8) {
+                        e.status = 'active';
+                    }
                 }
                 break;
             }

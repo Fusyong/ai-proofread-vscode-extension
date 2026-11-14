@@ -43,6 +43,21 @@ describe('softSelect', () => {
         expect(capped.map((h) => h.hitId).sort()).toEqual(['a', 'b']);
     });
 
+    it('keeps at least one hit per source before filling by score', () => {
+        const hits = [
+            hit({ hitId: 'w1', queryId: 'q1', source: 'web', finalScore: 1 }),
+            hit({ hitId: 'w2', queryId: 'q1', source: 'web', finalScore: 0.99 }),
+            hit({ hitId: 'w3', queryId: 'q1', source: 'web', finalScore: 0.98 }),
+            hit({ hitId: 'd1', queryId: 'q1', source: 'dict', finalScore: 0.4 }),
+            hit({ hitId: 'g1', queryId: 'q1', source: 'grep_md', finalScore: 0.35 }),
+        ];
+        const capped = capCandidateHitsPerQuery(hits, 3);
+        const sources = new Set(capped.map((h) => h.source));
+        expect(sources.has('dict')).toBe(true);
+        expect(sources.has('grep_md')).toBe(true);
+        expect(sources.has('web')).toBe(true);
+    });
+
     it('does not suggest short noisy grep; strips time codes from long grep', () => {
         const shortSn =
             '8作者简介\n### 作品原文\n蜀道难①\n噫吁嚱②，危乎高哉！蜀道之难，难于上青天！\n02:42';
@@ -125,4 +140,53 @@ describe('softSelect', () => {
         expect(hits.find((h) => h.hitId === 'dict')?.suggestedForExport).toBe(true);
         expect(hits.find((h) => h.hitId === 'grep')?.suggestedForExport).toBe(false);
     });
+
+    it('floors dict/wikipedia when local hits dominate the cap', () => {
+        const hits = [
+            hit({
+                hitId: 'g1',
+                queryId: 'q1',
+                source: 'grep_md',
+                finalScore: 0.95,
+                referenceBlock: 'g'.repeat(80),
+            }),
+            hit({
+                hitId: 'b1',
+                queryId: 'q1',
+                source: 'bm25',
+                finalScore: 0.9,
+                referenceBlock: 'b'.repeat(80),
+            }),
+            hit({
+                hitId: 'w1',
+                queryId: 'q1',
+                source: 'web',
+                finalScore: 0.88,
+                referenceBlock: 'w'.repeat(80),
+            }),
+            hit({
+                hitId: 'd1',
+                queryId: 'q1',
+                source: 'dict',
+                finalScore: 0.4,
+                referenceBlock: 'd'.repeat(80),
+            }),
+            hit({
+                hitId: 'wiki1',
+                queryId: 'q1',
+                source: 'wikipedia',
+                finalScore: 0.38,
+                referenceBlock: 'k'.repeat(80),
+            }),
+        ];
+        applySoftSelectToHits(hits, {
+            minSelectScore: 0.35,
+            maxSelectedPerQuery: 3,
+            maxSelectedCharsPerQuery: 10000,
+        });
+        const selected = hits.filter((h) => h.suggestedForExport).map((h) => h.source);
+        expect(selected).toContain('dict');
+        expect(selected).toContain('wikipedia');
+    });
 });
+

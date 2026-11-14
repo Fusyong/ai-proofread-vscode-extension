@@ -1,4 +1,7 @@
 import axios, { type AxiosResponse } from 'axios';
+import { execSync } from 'child_process';
+import * as dns from 'dns';
+import * as https from 'https';
 import { getWikipediaConfig } from '../config';
 import type { WikipediaLang } from '../schema';
 import { WikiRateLimiter } from './rateLimiter';
@@ -13,8 +16,64 @@ import {
     type WikiPageCacheEntry,
     type WikiSearchCacheEntry,
 } from './wikiCache';
+import { pickBestSearchTitle } from './wikiTitlePick';
 
 const EXTENSION_VERSION = '1.11.2';
+
+/** Windows 上 Node 常因 IPv6 优先导致直连 Wikimedia 挂起；能走系统代理时优先代理 */
+try {
+    dns.setDefaultResultOrder('ipv4first');
+} catch {
+    /* Node < 17 */
+}
+
+function readWindowsIeProxyUrl(): string | undefined {
+    if (process.platform !== 'win32') return undefined;
+    try {
+        const out = execSync(
+            "powershell -NoProfile -Command \"$p=Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; if($p.ProxyEnable -ne 1){''; exit}; $p.ProxyServer\"",
+            { encoding: 'utf8', timeout: 8000, windowsHide: true }
+        ).trim();
+        if (!out) return undefined;
+        // 可能是 "127.0.0.1:61120" 或 "http=host:port;https=host:port"
+        const httpsPart = out.match(/(?:^|;)\s*https?=([^;]+)/i)?.[1]?.trim();
+        const raw = (httpsPart || out).trim();
+        if (!raw) return undefined;
+        return raw.includes('://') ? raw : `http://${raw}`;
+    } catch {
+        return undefined;
+    }
+}
+
+function resolveWikiProxyUrl(): string | undefined {
+    const fromEnv =
+        process.env.HTTPS_PROXY ||
+        process.env.https_proxy ||
+        process.env.HTTP_PROXY ||
+        process.env.http_proxy;
+    if (fromEnv?.trim()) return fromEnv.trim();
+    return readWindowsIeProxyUrl();
+}
+
+function createWikiHttpsAgent(): https.Agent {
+    const proxyUrl = resolveWikiProxyUrl();
+    if (proxyUrl) {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { HttpsProxyAgent } = require('https-proxy-agent') as {
+                HttpsProxyAgent: new (u: string) => https.Agent;
+            };
+            return new HttpsProxyAgent(proxyUrl);
+        } catch {
+            /* fall through */
+        }
+    }
+    return new https.Agent({ family: 4, keepAlive: true });
+}
+
+const wikiHttpsAgent = createWikiHttpsAgent();
+/** 使用自定义 agent 时关闭 axios 自带 proxy，避免与系统代理叠床架屋 */
+const wikiAxiosProxy = false as const;
 
 export interface WikipediaPageResult {
     title: string;
@@ -48,17 +107,6 @@ function parseRetryAfter(headers: AxiosResponse['headers']): number | undefined 
     if (raw == null) return undefined;
     const n = parseInt(String(raw), 10);
     return Number.isFinite(n) ? n : undefined;
-}
-
-function isDisambiguationTitle(title: string): boolean {
-    return /消歧义|disambiguation/i.test(title);
-}
-
-function pickBestSearchTitle(titles: string[]): string | null {
-    for (const t of titles) {
-        if (!isDisambiguationTitle(t)) return t;
-    }
-    return titles[0] ?? null;
 }
 
 export class WikimediaClient {
@@ -100,7 +148,7 @@ export class WikimediaClient {
         );
         if (cached) {
             recordCacheHit();
-            return pickBestSearchTitle(cached.titles);
+            return pickBestSearchTitle(cached.titles, term);
         }
         recordCacheMiss();
 
@@ -120,6 +168,8 @@ export class WikimediaClient {
                     'User-Agent': this.userAgent,
                     'Accept-Encoding': 'gzip, deflate',
                 },
+                httpsAgent: wikiHttpsAgent,
+                proxy: wikiAxiosProxy,
                 validateStatus: () => true,
                 timeout: 30000,
             });
@@ -142,7 +192,7 @@ export class WikimediaClient {
                 });
             }
             return {
-                result: pickBestSearchTitle(titles),
+                result: pickBestSearchTitle(titles, term),
                 status: res.status,
                 retryAfterSec: parseRetryAfter(res.headers),
                 durationMs,
@@ -209,6 +259,8 @@ export class WikimediaClient {
                         'User-Agent': this.userAgent,
                         'Accept-Encoding': 'gzip, deflate',
                     },
+                    httpsAgent: wikiHttpsAgent,
+                    proxy: wikiAxiosProxy,
                     validateStatus: () => true,
                     timeout: 30000,
                 });
@@ -291,6 +343,8 @@ export class WikimediaClient {
                     'User-Agent': this.userAgent,
                     'Accept-Encoding': 'gzip, deflate',
                 },
+                httpsAgent: wikiHttpsAgent,
+                proxy: wikiAxiosProxy,
                 validateStatus: () => true,
                 timeout: 30000,
             });

@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { entityCacheKey, pageCacheKey, searchCacheKey } from './cacheKeys';
 import { summarizeWikidataClaims } from './wikidataClaims';
 import { formatWikipediaReferenceBlock } from './formatReferenceBlock';
-
 describe('wiki cache keys', () => {
     it('builds stable cache keys', () => {
         expect(searchCacheKey('zh', '李白')).toBe('search:zh:李白');

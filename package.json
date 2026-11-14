@@ -1318,19 +1318,19 @@
         "ai-proofread.referencePrep.scope.dictCountThreshold": {
           "order": 37.8,
           "type": "number",
-          "default": 8,
-          "description": "词典数超过此值时启用 LLM 资源预筛。"
+          "default": 4,
+          "description": "词典数超过此值时启用 LLM 资源预筛。另：存在 ≥2 个顶层主题目录时亦会预筛。"
         },
         "ai-proofread.referencePrep.scope.fileCountThreshold": {
           "order": 37.81,
           "type": "number",
-          "default": 100,
-          "description": "参考资料文件数超过此值时启用 LLM 目录预筛。"
+          "default": 8,
+          "description": "参考资料文件数超过此值时启用 LLM 目录预筛。另：存在 ≥2 个顶层主题目录时亦会预筛。"
         },
         "ai-proofread.referencePrep.scope.dirDepthThreshold": {
           "order": 37.82,
           "type": "number",
-          "default": 4,
+          "default": 3,
           "description": "目录深度超过此值时启用 LLM 预筛。"
         },
         "ai-proofread.referencePrep.scope.headingCountThreshold": {
@@ -1696,6 +1696,23 @@
           "default": 20,
           "minimum": 1,
           "description": "注入时术语条数上限（命中优先，其余按 weight）。"
+        },
+        "ai-proofread.translationMemory.injectCandidates": {
+          "type": "boolean",
+          "default": true,
+          "description": "串行批译时是否将高置信 candidate 术语一并注入（行内标注 status=candidate）。"
+        },
+        "ai-proofread.translationMemory.injectCandidateMinWeight": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "description": "candidate 注入的最低 weight。"
+        },
+        "ai-proofread.translationMemory.autoApproveMinWeight": {
+          "type": "number",
+          "default": 8,
+          "minimum": 0,
+          "description": "同形同译 candidate 强化后 weight≥此值则自动升为 approved；0 表示关闭自动晋升。"
         },
         "ai-proofread.translationMemory.injectTermsMaxChars": {
           "type": "number",
@@ -2166,7 +2183,7 @@
           "type": "boolean",
           "default": true,
           "description": "接受写回后调用 LLM 输出 global_ops 与本轮 current_round_flat；关闭则仅用程序摘要压入扁平轮次栈。",
-          "markdownDescription": "接受写回后调用 LLM 输出 **`global_ops`**（维护全局：`add` / `remove` / `set_weight` / `bump_weight`；`add` 含 **weight** 与可选 **`note`** 修改说明）与 **`current_round_flat`**（可用 **【例】** / **【规律】** 前缀）；关闭则仅用程序摘要压入 **currentRounds** 栈。"
+          "markdownDescription": "接受写回后调用 LLM 输出 **`global_ops`**（维护全局：`add` / `remove` / `set_weight` / `bump_weight`；`add` 含 **weight** 与可选 **`note`** 修改说明）与 **`current_round_flat`**（可用 **【例】** / **【规律】** 前缀）；关闭则仅用程序摘要压入 **currentRounds** 栈。短专名改写入库前会标 **pending_review**（待审），注入时带 status 标记；再次确认同一改写后升为 active。"
         },
         "ai-proofread.editorialMemory.mergeModelOverride": {
           "order": 105,
@@ -2867,6 +2884,7 @@
     "copy-sqljs-dist": "node -e \"const fs=require('fs'),p=require('path'); const src=p.join('node_modules','sql.js','dist'), dst='dist'; fs.copyFileSync(p.join(src,'sql-wasm.js'), p.join(dst,'sql-wasm.js')); fs.copyFileSync(p.join(src,'sql-wasm.wasm'), p.join(dst,'sql-wasm.wasm'));\"",
     "copy-jieba-dist": "node -e \"const fs=require('fs'),p=require('path'); const src=p.join('node_modules','jieba-wasm','pkg','nodejs'), dst='dist'; fs.copyFileSync(p.join(src,'jieba_rs_wasm.js'), p.join(dst,'jieba_rs_wasm.js')); fs.copyFileSync(p.join(src,'jieba_rs_wasm_bg.wasm'), p.join(dst,'jieba_rs_wasm_bg.wasm'));\"",
     "test": "vitest run",
+    "test:live": "vitest run --config scripts/live/vitest.live.config.ts",
     "lint": "eslint src --ext ts",
     "package-vsix": "npx vsce package",
     "publish": "npx vsce publish",

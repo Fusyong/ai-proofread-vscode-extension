@@ -9,6 +9,8 @@ export const MEMORY_ENTRY_FIELD_MAX = {
     note: 800,
 } as const;
 
+export type MemoryEntryStatus = 'active' | 'pending_review';
+
 export interface MemoryEntry {
     id: string;
     createdAt: string;
@@ -21,6 +23,11 @@ export interface MemoryEntry {
      * 字词层面若以例词/短句表达即可，可省略或简要点睛。
      */
     note?: string;
+    /**
+     * active：可强约束后续校对；
+     * pending_review：专名等轻量校验未过，注入时标注待审，避免错改固化。
+     */
+    status?: MemoryEntryStatus;
 }
 
 /** 单次校对会话的扁平记忆（合并后文本，可多行） */
@@ -102,6 +109,8 @@ export function normalizeMemoryEntry(partial: Partial<MemoryEntry> & Pick<Memory
     const noteRaw = partial.note != null ? String(partial.note).trim() : '';
     const note =
         noteRaw.length > 0 ? clipMemoryEntryField(noteRaw, MEMORY_ENTRY_FIELD_MAX.note) : undefined;
+    const status: MemoryEntryStatus | undefined =
+        partial.status === 'pending_review' ? 'pending_review' : partial.status === 'active' ? 'active' : undefined;
     const base: MemoryEntry = {
         id: partial.id && String(partial.id).trim() ? String(partial.id).trim() : newMemoryEntryId(),
         createdAt: partial.createdAt && String(partial.createdAt).trim() ? String(partial.createdAt) : now,
@@ -109,7 +118,8 @@ export function normalizeMemoryEntry(partial: Partial<MemoryEntry> & Pick<Memory
         changedTo,
         weight,
     };
-    return note !== undefined ? { ...base, note } : base;
+    const withNote = note !== undefined ? { ...base, note } : base;
+    return status ? { ...withNote, status } : withNote;
 }
 
 /** 从磁盘或松散对象恢复 MemoryEntry（丢弃 `repeated` 等已废除字段） */
@@ -128,6 +138,7 @@ export function coerceMemoryEntryRow(e: unknown): MemoryEntry | null {
         changedTo: o.changedTo,
         weight: typeof o.weight === 'number' ? o.weight : undefined,
         note: typeof o.note === 'string' ? o.note : undefined,
+        status: o.status === 'pending_review' || o.status === 'active' ? o.status : undefined,
     });
 }
 
@@ -139,7 +150,8 @@ export function formatMemoryEntryLine(e: MemoryEntry): string {
         e.note && e.note.trim().length > 0
             ? ` <note> ${e.note.replace(/\s+/g, ' ').trim()}`
             : '';
-    return `${o} <changed to> ${c} <weight> ${e.weight}${noteSeg} [id:${e.id}] [at:${e.createdAt}]`;
+    const pending = e.status === 'pending_review' ? ' <status> pending_review' : '';
+    return `${o} <changed to> ${c} <weight> ${e.weight}${noteSeg}${pending} [id:${e.id}] [at:${e.createdAt}]`;
 }
 
 export function formatCurrentRoundsForPrompt(rounds: CurrentRoundFlat[]): string {
