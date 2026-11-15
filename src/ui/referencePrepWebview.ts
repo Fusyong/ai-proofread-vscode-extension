@@ -50,11 +50,24 @@ import { getWorkingTextEditor, focusWorkingTextEditor } from './lastActiveTextEd
 import { FilePathUtils } from '../utils';
 import { setReferenceHitVisible } from './sidebarViewVisibility';
 import { commandHoverTitle } from './commandHover';
+import { ReferenceStore } from '../citation/referenceStore';
+import { resolveLocalDictConfigs } from '../localDict/dictConfig';
+import { interpretKeywordQuery, type DictMatchMode, type KeywordSourceFlags } from '../referencePrep/keyword/interpretKeywordQuery';
+import { runKeywordSearch, type KeywordSearchGroup } from '../referencePrep/keyword/runKeywordSearch';
 
 const PANEL_ID = 'ai-proofread.referencePrepConsole';
-const PANEL_TITLE = 'References search panel';
+const PANEL_TITLE = '检索面板';
 /** 递增以在扩展更新后强制刷新已打开面板的 HTML（避免旧界面缺导出提示条）。 */
-const WEBVIEW_HTML_REVISION = 19;
+const WEBVIEW_HTML_REVISION = 26;
+
+export type SearchPanelMode = 'keyword' | 'passage' | 'intent';
+
+export interface SearchPanelPreset {
+    mode: SearchPanelMode;
+    sources: ReferenceSourceId[];
+    fillSelection?: boolean;
+    jsonScope?: boolean;
+}
 
 export class ReferencePrepWebview {
     private panel: vscode.WebviewPanel | undefined;
@@ -63,8 +76,10 @@ export class ReferencePrepWebview {
     private lastProcess: ReferencePrepProcessFileV020 | undefined;
     /** 重放多条选区时保留全部分组，供查找/导出跨记录解析 hitId */
     private lastReplayRecords: ReferencePrepProcessFileV020[] | undefined;
-    /** 当前面板结果来自 MD 选段还是 JSON 条目（与下拉「目标」解耦） */
-    private lastPrepOrigin: 'selection' | 'json' | undefined;
+    /** 当前面板结果来自 MD 选段、JSON 条目，还是关键词检索 */
+    private lastPrepOrigin: 'selection' | 'json' | 'keyword' | undefined;
+    private lastKeywordGroups: KeywordSearchGroup[] | undefined;
+    private pendingPreset: SearchPanelPreset | undefined;
     private panelListeners: vscode.Disposable[] = [];
     private appliedHtmlRevision = 0;
     private corpusSyncDisposable: vscode.Disposable | undefined;
@@ -143,7 +158,7 @@ export class ReferencePrepWebview {
                 this.appliedHtmlRevision = WEBVIEW_HTML_REVISION;
             }
             this.panel.reveal(vscode.ViewColumn.Beside);
-            this.postState();
+            this.postState(false);
             return;
         }
 
@@ -186,7 +201,14 @@ export class ReferencePrepWebview {
                 }
             })
         );
-        this.postState();
+        this.postState(true);
+    }
+
+    /** 旧命令改为打开面板并带上查找方式与来源，不立即检索。 */
+    openPreset(preset: SearchPanelPreset): void {
+        this.pendingPreset = preset;
+        this.open();
+        this.postPreset(preset);
     }
 
     /** 编辑器切换时：侧栏只展示当前文档对应来源的过程记录 */
@@ -222,43 +244,109 @@ export class ReferencePrepWebview {
         }
     }
 
+    private bm25IndexReady(): boolean {
+        try {
+            const dbPath = ReferenceStore.getInstance(this.context).getDbPath();
+            return Boolean(dbPath && fs.existsSync(dbPath));
+        } catch {
+            return false;
+        }
+    }
+
     private post(message: Record<string, unknown>): void {
         void this.panel?.webview.postMessage(message);
     }
 
-    private postState(): void {
+    private postPreset(preset: SearchPanelPreset): void {
+        const editor = getWorkingTextEditor();
+        const selection = editor?.document.getText(editor.selection) ?? '';
+        this.post({
+            type: 'preset',
+            mode: preset.mode,
+            sources: preset.sources,
+            fillSelection: preset.fillSelection === true,
+            jsonScope: preset.jsonScope === true,
+            selectionText: selection.slice(0, 20000),
+        });
+    }
+
+    private editorSnapshot(): {
+        editor: vscode.TextEditor | undefined;
+        selection: string;
+        jsonEligible: boolean;
+        jsonFileName?: string;
+        documentLabel?: string;
+    } {
+        const editor = getWorkingTextEditor();
+        const selection = editor?.document.getText(editor.selection) ?? '';
+        let jsonEligible = false;
+        if (editor?.document.languageId === 'json') {
+            const text = editor.document.getText();
+            if (text.length <= 2_000_000) {
+                try {
+                    const items = JSON.parse(text) as unknown;
+                    jsonEligible =
+                        Array.isArray(items) &&
+                        items.every((x) => !!x && typeof x === 'object' && 'target' in (x as object));
+                } catch {
+                    jsonEligible = false;
+                }
+            }
+        }
+        const fileName = editor ? editor.document.uri.fsPath.split(/[/\\]/).pop() : undefined;
+        return {
+            editor,
+            selection,
+            jsonEligible,
+            jsonFileName: jsonEligible ? fileName : undefined,
+            documentLabel: editor ? `${editor.document.languageId} · ${fileName}` : undefined,
+        };
+    }
+
+    private postState(applyPrefs = false): void {
         const last = loadReferencePrepLastRun(this.context);
         const defaults = getDefaultEnabledSources();
         const enabledSources =
             last.enabledSources.length > 0 ? last.enabledSources : defaults;
-        const editor = getWorkingTextEditor();
-        const selection = editor?.document.getText(editor.selection)?.trim() ?? '';
-        const isJson = editor?.document.languageId === 'json';
+        const snap = this.editorSnapshot();
+        const editor = snap.editor;
         const strengthPresets: Record<string, ReferencePrepRunControls> = {
             light: defaultControlsForStrength('light'),
             standard: defaultControlsForStrength('standard'),
             thorough: defaultControlsForStrength('thorough'),
         };
+        const dicts = resolveLocalDictConfigs().map((d) => ({ id: d.id, name: d.name }));
         this.post({
             type: 'state',
+            applyPrefs,
             sources: REFERENCE_SOURCE_OPTIONS.map((o) => ({
                 ...o,
                 stub: o.stub || (o.id === 'web' && !isWebSearchConfigured()),
             })),
             enabledSources,
             strength: last.strength,
+            queryMode: last.queryMode,
             controls: last.controls,
             strengthPresets,
             wikiLangs: WIKIPEDIA_LANGS,
-            hasSelection: Boolean(selection),
-            selectionPreview: selection.slice(0, 200),
-            isJson,
-            jsonPath: isJson ? editor?.document.uri.fsPath : undefined,
+            hasSelection: Boolean(snap.selection.trim()),
+            selectionText: snap.selection.slice(0, 20000),
+            selectionPreview: snap.selection.trim().slice(0, 200),
+            isJson: editor?.document.languageId === 'json',
+            jsonEligible: snap.jsonEligible,
+            jsonFileName: snap.jsonFileName,
+            jsonPath: snap.jsonEligible ? editor?.document.uri.fsPath : undefined,
             webConfigured: isWebSearchConfigured(),
-            documentLabel: editor
-                ? `${editor.document.languageId} · ${editor.document.uri.fsPath.split(/[/\\]/).pop()}`
-                : undefined,
+            bm25IndexReady: this.bm25IndexReady(),
+            documentLabel: snap.documentLabel,
+            dicts,
         });
+
+        if (this.lastPrepOrigin === 'keyword' && this.lastProcess && this.lastAnchorPath) {
+            this.postKeywordProcess(this.lastKeywordGroups ?? [], this.lastProcess, this.lastAnchorPath);
+            this.postResultOrigin();
+            return;
+        }
 
         // 仅当缓存结果属于「当前工作文档」且来源匹配（MD↔selection / JSON↔json）时才回显，
         // 避免打开 Markdown 时仍展示上次 JSON 条目检索结果。
@@ -336,6 +424,30 @@ export class ReferencePrepWebview {
         });
     }
 
+    private postKeywordProcess(
+        groups: KeywordSearchGroup[],
+        process: ReferencePrepProcessFileV020,
+        anchorPath: string
+    ): void {
+        this.post({
+            type: 'process',
+            anchorPath,
+            rounds: [],
+            emptyQueries: [],
+            hits: [],
+            groupKind: 'line',
+            groups: groups.map((g) => ({
+                groupKind: 'line',
+                target: g.label,
+                activeHits: g.hits.filter((h) => h.status === 'active').length,
+                hits: g.hits.map((h) => this.serializeHit(h)),
+            })),
+            mergedReference: process.mergedReference ?? '',
+            enabledSources: process.enabledSources,
+            strength: process.strength,
+        });
+    }
+
     /** 多选区/多条目重放：命中按组展示；hitId 加 record 前缀避免跨记录冲突 */
     private postProcessGrouped(records: ReferencePrepProcessFileV020[], anchorPath: string): void {
         const isJson = this.recordsOriginForAnchor(anchorPath) === 'json_item';
@@ -389,6 +501,9 @@ export class ReferencePrepWebview {
             pageUrl: h.pageUrl,
             pageTitle: h.pageTitle,
             dictId: h.dictId,
+            dictName: h.dictId
+                ? resolveLocalDictConfigs().find((d) => d.id === h.dictId)?.name || h.dictId
+                : undefined,
             matchedKey: h.matchedKey,
             finalScore: h.finalScore ?? h.aggregatedValue,
             canOpenEditor: canOpenHitInEditor(h),
@@ -574,7 +689,7 @@ export class ReferencePrepWebview {
     private async mergeSelectedIntoSourceJson(hitIds?: string[]): Promise<void> {
         if (this.lastPrepOrigin !== 'json') {
             vscode.window.showWarningMessage(
-                '合并到源 JSON 仅适用于 JSON 条目检索结果。Markdown 选段与 JSON 切分不同步，请勿混用。'
+                '合并进源 JSON 只在查找范围是当前 JSON 全部条目时可用。'
             );
             return;
         }
@@ -732,6 +847,12 @@ export class ReferencePrepWebview {
         enabledSources?: ReferenceSourceId[];
         strength?: ReferencePrepStrength;
         targetMode?: 'selection' | 'json';
+        mode?: SearchPanelMode;
+        queryText?: string;
+        dictMatch?: DictMatchMode;
+        grepRegex?: boolean;
+        dictIds?: string[];
+        sources?: KeywordSourceFlags;
         resume?: boolean;
         hitId?: string;
         hitIds?: string[];
@@ -743,7 +864,12 @@ export class ReferencePrepWebview {
     }): Promise<void> {
         switch (msg.command) {
             case 'ready':
-                this.postState();
+                this.postState(!this.pendingPreset);
+                if (this.pendingPreset) {
+                    const preset = this.pendingPreset;
+                    this.pendingPreset = undefined;
+                    this.postPreset(preset);
+                }
                 break;
             case 'refreshState':
                 this.postState();
@@ -777,6 +903,9 @@ export class ReferencePrepWebview {
                 resolver({ action: 'confirm', plan });
                 break;
             }
+            case 'previewKeyword':
+                this.postKeywordPreview(msg);
+                break;
             case 'run':
                 await this.runPrep(msg);
                 break;
@@ -816,7 +945,7 @@ export class ReferencePrepWebview {
                 await this.mergeSelectedIntoSourceJson(msg.hitIds);
                 break;
             case 'runCommand':
-                await this.runQuickSearchCommand(msg.commandId);
+                await this.runQuickSearchCommand(msg.commandId, msg.queryText);
                 break;
             default:
                 break;
@@ -824,7 +953,7 @@ export class ReferencePrepWebview {
     }
 
     /** 常用检索命令：先聚焦文稿编辑器，再执行（与工作面板快捷栏一致） */
-    private async runQuickSearchCommand(commandId?: string): Promise<void> {
+    private async runQuickSearchCommand(commandId?: string, queryText?: string): Promise<void> {
         if (!commandId || typeof commandId !== 'string') return;
         const allowed = new Set([
             'ai-proofread.llmGrepSearchReferences',
@@ -849,7 +978,8 @@ export class ReferencePrepWebview {
             return;
         }
         await focusWorkingTextEditor();
-        await vscode.commands.executeCommand(commandId);
+        const query = typeof queryText === 'string' && queryText.trim() ? queryText : undefined;
+        await vscode.commands.executeCommand(commandId, query);
     }
 
     private findHit(hitId?: string): CorpusHit | undefined {
@@ -1047,13 +1177,47 @@ export class ReferencePrepWebview {
         });
     }
 
+    private postKeywordPreview(msg: {
+        queryText?: string;
+        dictMatch?: DictMatchMode;
+        grepRegex?: boolean;
+        sources?: KeywordSourceFlags;
+    }): void {
+        const flags = msg.sources ?? {
+            dict: false,
+            grep: false,
+            bm25: false,
+            vector: false,
+            wiki: false,
+            web: false,
+        };
+        const interpreted = interpretKeywordQuery({
+            text: msg.queryText ?? '',
+            sources: flags,
+            dictMatch: msg.dictMatch === 'regex' ? 'regex' : 'wildcard',
+            grepRegex: msg.grepRegex === true,
+        });
+        this.post({
+            type: 'keywordPreview',
+            lines: interpreted.preview,
+            error: interpreted.error ?? '',
+        });
+    }
+
     private async runPrep(msg: {
         enabledSources?: ReferenceSourceId[];
         strength?: ReferencePrepStrength;
         targetMode?: 'selection' | 'json';
+        mode?: SearchPanelMode;
+        queryText?: string;
+        dictMatch?: DictMatchMode;
+        grepRegex?: boolean;
+        dictIds?: string[];
+        sources?: KeywordSourceFlags;
         resume?: boolean;
         controls?: Partial<ReferencePrepRunControls>;
     }): Promise<void> {
+        const mode: SearchPanelMode = msg.mode ?? 'passage';
         const enabledSources = (msg.enabledSources ?? []).filter((s) => s !== 'web' || isWebSearchConfigured());
         if (!enabledSources.length) {
             vscode.window.showErrorMessage('请至少选择一个可用的资料来源。');
@@ -1061,12 +1225,20 @@ export class ReferencePrepWebview {
         }
         const strength = msg.strength ?? 'standard';
         const controls = clampControls(msg.controls, strength);
-        await saveReferencePrepLastRun(this.context, { enabledSources, strength, controls });
-        await this.prepHandler.maybeShowWikipediaNotice(this.context, enabledSources);
+        await saveReferencePrepLastRun(this.context, { enabledSources, strength, controls, queryMode: mode });
+        if (mode !== 'keyword') {
+            await this.prepHandler.maybeShowWikipediaNotice(this.context, enabledSources);
+        }
 
         const editor = getWorkingTextEditor();
-        if (!editor) {
-            vscode.window.showErrorMessage('请先打开并选中目标文档（焦点可在检索面板上）。');
+        const queryText = (msg.queryText ?? '').replace(/\r\n/g, '\n');
+        const jsonScope = mode === 'passage' && msg.targetMode === 'json';
+        if (!jsonScope && !queryText.trim()) {
+            vscode.window.showErrorMessage('请输入要查的文字，或填入当前选区。');
+            return;
+        }
+        if (mode !== 'keyword' && !editor) {
+            vscode.window.showErrorMessage('请先打开目标文档（焦点可在检索面板上）。');
             return;
         }
 
@@ -1075,6 +1247,7 @@ export class ReferencePrepWebview {
         const token = this.cancelSource.token;
         this.lastReplayRecords = undefined;
         this.lastProcess = undefined;
+        this.lastKeywordGroups = undefined;
         this.lastPrepOrigin = undefined;
         this.post({ type: 'clearTimeline' });
         this.post({ type: 'clearHits' });
@@ -1084,9 +1257,42 @@ export class ReferencePrepWebview {
         const onEvent = (event: PrepEvent) => this.postEvent(event);
 
         try {
-            if (msg.targetMode === 'json') {
-                if (editor.document.languageId !== 'json') {
-                    vscode.window.showErrorMessage('当前文件不是 JSON，请切换到切分 JSON 或改用选段模式。');
+            if (mode === 'keyword') {
+                const flags: KeywordSourceFlags = msg.sources ?? {
+                    dict: enabledSources.includes('dict'),
+                    grep: enabledSources.includes('grep_md'),
+                    bm25: enabledSources.includes('bm25'),
+                    vector: enabledSources.includes('vector'),
+                    wiki: enabledSources.includes('wikipedia'),
+                    web: enabledSources.includes('web'),
+                };
+                const result = await runKeywordSearch(
+                    this.context,
+                    {
+                        text: queryText,
+                        sources: flags,
+                        dictMatch: msg.dictMatch === 'regex' ? 'regex' : 'wildcard',
+                        grepRegex: msg.grepRegex === true,
+                        dictIds: msg.dictIds,
+                    },
+                    token
+                );
+                this.lastKeywordGroups = result.groups;
+                this.lastProcess = result.process;
+                this.lastAnchorPath = result.anchorPath;
+                this.lastPrepOrigin = 'keyword';
+                this.resultsProvider?.refresh(result.process, result.anchorPath);
+                await setReferenceHitVisible(true);
+                this.postResultOrigin();
+                this.postKeywordProcess(result.groups, result.process, result.anchorPath);
+                this.postEvent({
+                    type: 'phase',
+                    name: 'done',
+                    message: `检索完成：${result.process.corpus.length} 条命中`,
+                });
+            } else if (jsonScope) {
+                if (!editor || !this.editorSnapshot().jsonEligible) {
+                    vscode.window.showErrorMessage('当前文件不是带 target 的 JSON 条目数组。');
                     return;
                 }
                 const jsonPath = editor.document.uri.fsPath;
@@ -1109,26 +1315,22 @@ export class ReferencePrepWebview {
                     await this.applyReplay(jsonPath, records, false);
                 }
             } else {
-                if (editor.document.languageId === 'json') {
-                    vscode.window.showErrorMessage(
-                        'JSON 文件请将「目标」设为「当前 JSON 文件」。选段模式仅用于 Markdown 等文稿（选段与 JSON 切分不同步）。'
-                    );
+                if (!editor) {
+                    vscode.window.showErrorMessage('请先打开目标文档（焦点可在检索面板上）。');
                     return;
                 }
-                const selectedText = editor.document.getText(editor.selection);
-                if (!selectedText.trim()) {
-                    vscode.window.showErrorMessage('请先选择要准备参考资料的文本。');
-                    return;
-                }
+                const targetKind = mode === 'intent' ? 'search_intent' : 'manuscript';
+                const title =
+                    mode === 'intent' ? '检索面板 · LLM理解用户输入意图后规划查找' : '检索面板 · LLM规划查找与输入文本相关的资料';
                 const cont = await pickReferencePrepContinuation({
                     context: this.context,
                     anchorPath: editor.document.uri.fsPath,
-                    target: selectedText,
-                    title: '检索面板 · 准备参考资料（选段）',
+                    target: queryText,
+                    title,
                 });
                 if (!cont) return;
                 await this.prepHandler.runPrepForSelection({
-                    target: cont.targetOverride ?? selectedText,
+                    target: cont.targetOverride ?? queryText,
                     anchorPath: cont.anchorPath,
                     context: this.context,
                     enabledSources,
@@ -1143,6 +1345,7 @@ export class ReferencePrepWebview {
                     requestPlanReview: (args) => this.requestPlanReviewFromPanel(args),
                     openMergedPreview: false,
                     showInformationMessage: true,
+                    targetKind,
                 });
             }
         } catch (e) {
@@ -1203,8 +1406,20 @@ select, textarea {
   padding: 4px 8px; border-radius: 2px;
 }
 .preview {
-  width: 100%; min-height: 48px; max-height: 100px;
-  resize: vertical; opacity: 0.9;
+  width: 100%;
+  height: calc(1.4em + 10px);
+  min-height: calc(1.4em + 10px);
+  max-height: 160px;
+  line-height: 1.4;
+  resize: vertical;
+  overflow-y: auto;
+  opacity: 0.9;
+}
+textarea.query-locked {
+  color: var(--vscode-descriptionForeground);
+  opacity: 1;
+  cursor: default;
+  resize: none;
 }
 #timeline {
   border: 1px solid var(--vscode-widget-border);
@@ -1219,11 +1434,11 @@ select, textarea {
 #hits { list-style: none; padding: 0; margin: 0; }
 #hits li {
   border: 1px solid var(--vscode-widget-border);
-  border-radius: 4px; padding: 8px; margin-bottom: 8px;
+  border-radius: 4px; padding: 6px 8px; margin-bottom: 6px;
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px 10px;
-  align-items: start;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: center;
 }
 #hits li.hit-group {
   display: block;
@@ -1240,18 +1455,19 @@ select, textarea {
   color: var(--vscode-foreground);
 }
 #hits li.hit-group .hit-group-meta {
+  font-weight: 400;
   font-size: 0.85em;
   color: var(--vscode-descriptionForeground);
-  margin-top: 2px;
+  margin-left: 8px;
 }
 #hits li.pruned { opacity: 0.55; }
-#hits li .hit-check { margin-top: 2px; }
-.hit-body { min-width: 0; }
-.hit-preview-diff { cursor: pointer; border-radius: 3px; padding: 2px 4px; margin: -2px -4px; }
+#hits li .hit-check { margin: 0; }
+.hit-snippet { grid-column: 2 / -1; min-width: 0; }
+.hit-preview-diff { cursor: pointer; border-radius: 3px; }
 .hit-preview-diff:hover { background: var(--vscode-list-hoverBackground); }
-.hit-meta { font-size: 0.9em; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
-.hit-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.hit-actions button { padding: 2px 8px; font-size: 0.9em; }
+.hit-meta { font-size: 0.9em; color: var(--vscode-descriptionForeground); min-width: 0; }
+.hit-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.hit-actions button { padding: 1px 6px; font-size: 0.85em; }
 .export-bar {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   margin: 8px 0 12px; padding: 8px 0;
@@ -1335,6 +1551,15 @@ body.mode-json .btn-json-only { display: inline-block; }
   font-weight: 600;
   margin-bottom: 6px;
 }
+.source-opts {
+  margin: 2px 0 8px;
+  font-size: 12px;
+}
+.source-opts summary {
+  cursor: pointer;
+  color: var(--vscode-descriptionForeground);
+}
+.source-opts[open] summary { margin-bottom: 4px; }
 .controls-grid {
   display: flex;
   flex-wrap: wrap;
@@ -1389,10 +1614,66 @@ body.mode-json .btn-json-only { display: inline-block; }
 </style>
 </head>
 <body>
-<p class="panel-intro">为 Markdown 选段或 JSON 中的所有 target 检索参考资料。</p>
-<p class="panel-intro panel-intro-warn">选段与 JSON 检索相互独立，请勿混用结果。</p>
-<h2>配置</h2>
-<div class="row" id="sources"></div>
+<p class="panel-intro">检索面板。输入文字，选择查找方式和来源。</p>
+<textarea id="queryBox" class="preview" rows="1" placeholder="输入关键词、一段文字，或说明要查什么"></textarea>
+<div class="row">
+  <button type="button" class="secondary" id="btnFillSelection" style="display:none">填入当前选区</button>
+  <button type="button" class="secondary" id="btnUseJson" style="display:none" title="确认后按当前 JSON 的全部条目检索">使用当前JSON</button>
+  <span class="status" id="targetDoc"></span>
+</div>
+<div id="keywordPreview" class="status" style="white-space:pre-wrap;margin:4px 0 8px;"></div>
+<div id="modeList">
+  <label class="source"><input type="radio" name="searchMode" value="keyword" /> 输入文本为查询关键词</label>
+  <label class="source"><input type="radio" name="searchMode" value="passage" checked /> LLM规划查找与输入文本相关的资料</label>
+  <label class="source"><input type="radio" name="searchMode" value="intent" /> LLM理解用户输入意图后规划查找</label>
+</div>
+<div class="row" id="sourceRow">
+  <label class="source"><input type="checkbox" id="srcDict" /> 词典</label>
+  <label class="source"><input type="checkbox" id="srcRefs" checked /> 资料库</label>
+  <label class="source"><input type="checkbox" id="srcWiki" /> 维基</label>
+  <label class="source"><input type="checkbox" id="srcWeb" /> 网页</label>
+</div>
+<details id="dictOpts" class="source-opts" style="display:none">
+  <summary>词典</summary>
+  <div id="dictKeywordOpts">
+    <div class="row">
+      <label class="source"><input type="radio" name="dictMatch" value="wildcard" checked /> 通配（* 任意长度，? 一个字）</label>
+      <label class="source"><input type="radio" name="dictMatch" value="regex" /> 正则</label>
+    </div>
+    <div class="row" id="dictPick"></div>
+  </div>
+  <div id="dictLlmOpts" class="controls-grid">
+    <label title="首选词典保留条目数">词典首选
+      <input type="number" id="ctlDictPrimary" min="1" max="30" step="1" />
+    </label>
+    <label title="后备词典按相关性加选">词典相关加选
+      <input type="number" id="ctlDictRel" min="0" max="30" step="1" />
+    </label>
+    <label title="后备词典按长度加选">词典长度加选
+      <input type="number" id="ctlDictLen" min="0" max="30" step="1" />
+    </label>
+  </div>
+</details>
+<details id="refsOpts" class="source-opts">
+  <summary>资料库</summary>
+  <label class="source"><input type="checkbox" id="mGrep" checked /> grep · 逐行逐字，可切换正则</label>
+  <label class="source"><input type="checkbox" id="grepRegex" /> 正则</label>
+  <label class="source"><input type="checkbox" id="mBm25" checked /> BM25 · 逐行按词，空格不参与</label>
+  <div id="bm25Hint" class="status" style="display:none">BM25 还没有索引。请先<button type="button" class="link-button" data-cmd="ai-proofread.citation.rebuildIndex">建立参考资料索引</button>。</div>
+  <label class="source"><input type="checkbox" id="mVector" checked /> 二字重合 · 整段，按相邻两字的重合</label>
+</details>
+<details id="wikiOpts" class="source-opts" style="display:none">
+  <summary>维基</summary>
+  <div class="controls-grid">
+    <label title="维基首选语言">维基首选
+      <select id="ctlWikiDefault"></select>
+    </label>
+    <label title="维基备选语言">维基备选
+      <select id="ctlWikiFallback"></select>
+    </label>
+  </div>
+</details>
+<div id="llmOpts">
 <div class="row">
   <label>检索强度
     <select id="strength">
@@ -1401,16 +1682,16 @@ body.mode-json .btn-json-only { display: inline-block; }
       <option value="thorough">深入</option>
     </select>
   </label>
-  <label>目标
+  <label id="scopeLabel">范围
     <select id="targetMode">
-      <option value="selection">Markdown 选段</option>
-      <option value="json">当前 JSON 文件</option>
+      <option value="selection">输入框中的文本</option>
+      <option value="json">当前 JSON 全部条目</option>
     </select>
   </label>
   <button type="button" class="secondary" id="btnResetControls" title="按当前强度重置检索控制">按强度重置</button>
 </div>
-<details class="controls-box" id="controlsBox" open>
-  <summary>检索控制</summary>
+<details class="controls-box" id="controlsBox">
+  <summary>更多</summary>
   <div class="controls-grid">
     <label title="精排后默认勾选的最低相关分">勾选最低分
       <input type="number" id="ctlMinScore" min="0" max="1" step="0.05" />
@@ -1424,21 +1705,6 @@ body.mode-json .btn-json-only { display: inline-block; }
     <label title="每个查询入库候选上限（宽于勾选条数）">候选池/查询
       <input type="number" id="ctlMaxCandidates" min="1" max="100" step="1" />
     </label>
-    <label title="首选词典保留条目数">词典首选
-      <input type="number" id="ctlDictPrimary" min="1" max="30" step="1" />
-    </label>
-    <label title="后备词典按相关性加选">词典相关加选
-      <input type="number" id="ctlDictRel" min="0" max="30" step="1" />
-    </label>
-    <label title="后备词典按长度加选">词典长度加选
-      <input type="number" id="ctlDictLen" min="0" max="30" step="1" />
-    </label>
-    <label title="维基首选语言">维基首选
-      <select id="ctlWikiDefault"></select>
-    </label>
-    <label title="维基备选语言">维基备选
-      <select id="ctlWikiFallback"></select>
-    </label>
     <label class="inline-check" title="开启后每轮规划需确认再执行">
       <input type="checkbox" id="ctlRequirePlan" />规划后确认
     </label>
@@ -1447,26 +1713,32 @@ body.mode-json .btn-json-only { display: inline-block; }
     </label>
   </div>
 </details>
+</div>
+<textarea id="selectionPreview" hidden></textarea>
+<div class="row" id="sources" hidden></div>
 <div class="row">
   <span class="status" id="resultOriginHint"></span>
 </div>
 <div class="row">
-  <textarea class="preview" id="selectionPreview" readonly placeholder="选区预览…"></textarea>
-</div>
-<div class="row">
-  <span class="status" id="targetDoc"></span>
-</div>
-<div class="row">
-  <button id="btnRun">开始准备</button>
+  <button id="btnRun">检索</button>
   <button class="secondary btn-json-only" id="btnResume" title="跳过过程文件中已有检索记录的条目，只处理未完成项">继续未完成部分</button>
   <button class="secondary" id="btnCancel" disabled>取消</button>
-  <button class="secondary" id="btnReplay">重放过程文件</button>
-  <button class="secondary" id="btnRefresh">刷新状态</button>
   <span class="status" id="runStatus"></span>
+</div>
+<div class="row">
+  <details>
+    <summary>…</summary>
+    <div class="header-actions">
+      <button type="button" class="link-button" id="btnReplay">重放过程文件</button>
+      <button type="button" class="link-button" id="btnRefresh">刷新状态</button>
+      <button type="button" class="link-button" data-cmd="ai-proofread.citation.rebuildIndex">建立参考资料索引</button>
+      <button type="button" class="link-button" data-cmd="ai-proofread.referencePrep.clearRetrievalCache">清除检索缓存</button>
+    </div>
+  </details>
 </div>
 
 <h2>过程</h2>
-<div id="timeline"><div class="tl-item"><span class="tag">就绪</span>选择来源后点击「开始准备」</div></div>
+<div id="timeline"><div class="tl-item"><span class="tag">就绪</span>输入文字后点击「检索」</div></div>
 
 <div id="planPanel">
   <h3 id="planPanelTitle">本轮规划</h3>
@@ -1492,43 +1764,13 @@ body.mode-json .btn-json-only { display: inline-block; }
 </div>
 <div class="export-done" id="exportDone" style="display:none" role="status"></div>
 <ul id="hits"></ul>
-
-<div class="panel-footer-commands">
-  <p class="header-commands-hint">常用检索命令（部分命令作用于当前编辑器选区/文档；Ctrl+Shift+P 可查全部）</p>
-  <div class="header-actions">
-    <span class="cmd-group-label">单源检索：</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.search.dictPrep" title="${commandHoverTitle('仅本地词典（LLM 规划+精排）', 'ai-proofread.search.dictPrep')}">词典·LLM规划</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.search.refsGrep" title="${commandHoverTitle('仅参考资料 grep（规划+精排）', 'ai-proofread.search.refsGrep')}">Grep</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.search.refsBm25" title="${commandHoverTitle('仅 BM25（规划+精排；需先建立参考资料索引）', 'ai-proofread.search.refsBm25')}">BM25</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.search.refsVector" title="${commandHoverTitle('仅轻量向量（规划+精排）', 'ai-proofread.search.refsVector')}">向量</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.search.wikipedia" title="${commandHoverTitle('仅维基百科（规划+精排）', 'ai-proofread.search.wikipedia')}">查维基</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" id="btnWebSearch" data-cmd="ai-proofread.search.web" title="请配置 DeepSeek 或 IQS API Key" disabled style="opacity:0.5;cursor:not-allowed;text-decoration:none;">Web（未配置）</button>
-    <span class="cmd-sep cmd-sep--between-groups" aria-hidden="true">||</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.llmGrepSearchReferences" title="${commandHoverTitle('用自然语言描述检索意图，LLM 规划后多源检索（默认词典+grep+BM25+向量）', 'ai-proofread.llmGrepSearchReferences')}">意图检索</button>
-    <span class="cmd-sep cmd-sep--between-groups" aria-hidden="true">||</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.queryLocalDictSelection" title="${commandHoverTitle('整词查本地 MDX，无 LLM', 'ai-proofread.queryLocalDictSelection')}">直接查词典</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInPDF" title="${commandHoverTitle('search selection in PDF', 'ai-proofread.searchSelectionInPDF')}">从md反查PDF</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInShidianguji" title="${commandHoverTitle('search selection in Shidianguji', 'ai-proofread.searchSelectionInShidianguji')}">识典古籍</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInAncientbooks" title="${commandHoverTitle('search selection in Ancientbooks', 'ai-proofread.searchSelectionInAncientbooks')}">中华经典古籍库</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInReferences" title="${commandHoverTitle('search selection in References', 'ai-proofread.searchSelectionInReferences')}">VSCode搜索参考资料库</button>
-    <span class="cmd-sep cmd-sep--between-groups" aria-hidden="true">||</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.citation.verifySelection" title="${commandHoverTitle('对选中文本做与全文相同的相似度核对（去掉行首 >），结果在引文核查', 'ai-proofread.citation.verifySelection')}">核对选中引文</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.citation.openView" title="${commandHoverTitle('Verify Citations', 'ai-proofread.citation.openView')}">核对全文引文</button>
-    <span class="cmd-sep" aria-hidden="true">|</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.citation.rebuildIndex" title="${commandHoverTitle('供核对全文引文与资料准备 BM25 共用', 'ai-proofread.citation.rebuildIndex')}">建立参考资料索引</button>
-    <span class="cmd-sep cmd-sep--between-groups" aria-hidden="true">||</span>
-    <button type="button" class="link-button" data-cmd="ai-proofread.referencePrep.clearRetrievalCache" title="${commandHoverTitle('Clear Project Retrieval Cache', 'ai-proofread.referencePrep.clearRetrievalCache')}">清除检索缓存</button>
-  </div>
+<div class="header-actions" style="margin-top:12px">
+  <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInReferences">VS Code 搜索参考资料库</button>
+  <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInShidianguji">识典古籍</button>
+  <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInAncientbooks">中华经典古籍库</button>
+  <button type="button" class="link-button" data-cmd="ai-proofread.searchSelectionInPDF">从 md 反查 PDF</button>
+  <button type="button" class="link-button" data-cmd="ai-proofread.citation.verifySelection">核对选中引文</button>
+  <button type="button" class="link-button" data-cmd="ai-proofread.citation.openView">核对全文引文</button>
 </div>
 
 <script nonce="${nonce}">
@@ -1553,6 +1795,20 @@ const planList = document.getElementById('planList');
 const planActions = document.getElementById('planActions');
 const planJsonEl = document.getElementById('planJson');
 const suggestHintEl = document.getElementById('suggestHint');
+const queryBox = document.getElementById('queryBox');
+const keywordPreviewEl = document.getElementById('keywordPreview');
+const btnFillSelection = document.getElementById('btnFillSelection');
+const btnUseJson = document.getElementById('btnUseJson');
+let latestSelectionText = '';
+let jsonFileName = '';
+let jsonLocked = false;
+let queryBeforeJson = '';
+let webConfigured = false;
+let bm25Ready = true;
+let jsonEligible = false;
+let prefsApplied = false;
+let presetApplied = false;
+let previewTimer = 0;
 
 /** @type {Map<string, boolean>} */
 const checkedByHitId = new Map();
@@ -1693,12 +1949,14 @@ function setRunning(running) {
 
 function updateExportBarMode() {
   // 导出/合并随「结果来源」；无结果时跟随目标下拉预览
-  const displayMode = resultOrigin || (targetModeEl.value === 'json' ? 'json' : 'selection');
+  const displayMode = resultOrigin === 'json' || (!resultOrigin && targetModeEl.value === 'json') ? 'json' : 'selection';
   exportBar.className = 'export-bar mode-' + displayMode;
-  document.body.classList.toggle('mode-json', targetModeEl.value === 'json');
+  document.body.classList.toggle('mode-json', displayMode === 'json');
   if (resultOriginHintEl) {
-    if (resultOrigin === 'selection') {
-      resultOriginHintEl.textContent = '当前结果：Markdown 选段（可导出 md；校对请到工作面板）';
+    if (resultOrigin === 'keyword') {
+      resultOriginHintEl.textContent = '当前结果：查询关键词（可导出 md）';
+    } else if (resultOrigin === 'selection') {
+      resultOriginHintEl.textContent = '当前结果：与输入文本相关的资料（可导出 md）';
     } else if (resultOrigin === 'json') {
       resultOriginHintEl.textContent = '当前结果：JSON 条目（可导出 JSON / 勾选后合并到源 JSON；不自动写入）';
     } else {
@@ -1729,25 +1987,174 @@ function getSelectedHitIds() {
   return Array.from(hitsEl.querySelectorAll('input.hit-check:checked')).map(el => el.value);
 }
 
-function renderSources(sources, enabled) {
-  sourcesEl.innerHTML = '';
-  for (const s of sources) {
-    const label = document.createElement('label');
-    label.className = 'source' + (s.stub ? ' stub' : '');
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.value = s.id;
-    cb.disabled = !!s.stub;
-    cb.checked = !s.stub && enabled.includes(s.id);
-    label.appendChild(cb);
-    label.appendChild(document.createTextNode(s.label + (s.stub ? '（未实现）' : '')));
-    label.title = s.description || '';
-    sourcesEl.appendChild(label);
+function currentMode() {
+  const el = document.querySelector('input[name="searchMode"]:checked');
+  return el ? el.value : 'passage';
+}
+
+function dictMatchMode() {
+  const el = document.querySelector('input[name="dictMatch"]:checked');
+  return el && el.value === 'regex' ? 'regex' : 'wildcard';
+}
+
+function sourceFlags() {
+  const refs = document.getElementById('srcRefs').checked;
+  const grepRegex = document.getElementById('grepRegex').checked;
+  const keyword = currentMode() === 'keyword';
+  return {
+    dict: document.getElementById('srcDict').checked,
+    grep: refs && document.getElementById('mGrep').checked,
+    bm25: refs && document.getElementById('mBm25').checked && !(keyword && grepRegex) && bm25Ready,
+    vector: refs && document.getElementById('mVector').checked && !(keyword && grepRegex),
+    wiki: document.getElementById('srcWiki').checked,
+    web: document.getElementById('srcWeb').checked && webConfigured
+  };
+}
+
+function applyLibraryOnlySources() {
+  document.getElementById('srcDict').checked = false;
+  document.getElementById('srcWiki').checked = false;
+  document.getElementById('srcWeb').checked = false;
+  document.getElementById('srcRefs').checked = true;
+  document.getElementById('mGrep').checked = true;
+  const llm = currentMode() !== 'keyword';
+  document.getElementById('mBm25').checked = llm;
+  document.getElementById('mVector').checked = llm;
+  for (const id of ['dictOpts', 'refsOpts', 'wikiOpts']) {
+    const box = document.getElementById(id);
+    if (box) box.open = false;
   }
+  syncOptionVisibility();
+}
+
+function applySourceChecks(enabled) {
+  const set = new Set(enabled || []);
+  document.getElementById('srcDict').checked = set.has('dict');
+  document.getElementById('srcWiki').checked = set.has('wikipedia');
+  document.getElementById('srcWeb').checked = set.has('web') && webConfigured;
+  const refs = set.has('grep_md') || set.has('bm25') || set.has('vector');
+  document.getElementById('srcRefs').checked = refs;
+  document.getElementById('mGrep').checked = set.has('grep_md') || (currentMode() === 'keyword' && refs);
+  document.getElementById('mBm25').checked = set.has('bm25');
+  document.getElementById('mVector').checked = set.has('vector');
+  syncOptionVisibility();
+}
+
+function selectedDictIds() {
+  return Array.from(document.querySelectorAll('#dictPick input:checked')).map(el => el.value);
 }
 
 function getEnabledSources() {
-  return Array.from(sourcesEl.querySelectorAll('input[type=checkbox]:checked')).map(el => el.value);
+  const f = sourceFlags();
+  const ids = [];
+  if (f.dict) ids.push('dict');
+  if (f.grep) ids.push('grep_md');
+  if (f.bm25) ids.push('bm25');
+  if (f.vector) ids.push('vector');
+  if (f.wiki) ids.push('wikipedia');
+  if (f.web) ids.push('web');
+  return ids;
+}
+
+function applyJsonLock() {
+  if (!jsonEligible || !jsonFileName) return;
+  if (!jsonLocked && queryBox.value !== jsonFileName) queryBeforeJson = queryBox.value;
+  if (currentMode() !== 'passage' && document.getElementById('srcRefs').checked) {
+    document.getElementById('mGrep').checked = true;
+    document.getElementById('mBm25').checked = true;
+    document.getElementById('mVector').checked = true;
+  }
+  const passage = document.querySelector('input[name="searchMode"][value="passage"]');
+  if (passage) passage.checked = true;
+  jsonLocked = true;
+  targetModeEl.value = 'json';
+  queryBox.value = jsonFileName;
+  queryBox.readOnly = true;
+  queryBox.classList.add('query-locked');
+  queryBox.title = '当前 JSON 的全部条目。要改回自己输入，把范围改成「输入框中的文本」，或点「填入当前选区」。';
+  syncOptionVisibility();
+}
+
+function unlockQueryBox(nextValue) {
+  const restore = typeof nextValue === 'string'
+    ? nextValue
+    : (queryBox.value === jsonFileName ? queryBeforeJson : queryBox.value);
+  jsonLocked = false;
+  queryBox.readOnly = false;
+  queryBox.classList.remove('query-locked');
+  queryBox.title = '';
+  queryBox.value = restore;
+}
+
+function syncOptionVisibility() {
+  const mode = currentMode();
+  const keyword = mode === 'keyword';
+  const dictOn = document.getElementById('srcDict').checked;
+  document.getElementById('dictOpts').style.display = dictOn ? '' : 'none';
+  document.getElementById('dictKeywordOpts').style.display = dictOn && keyword ? '' : 'none';
+  document.getElementById('dictLlmOpts').style.display = dictOn && !keyword ? '' : 'none';
+  document.getElementById('refsOpts').style.display = document.getElementById('srcRefs').checked ? '' : 'none';
+  document.getElementById('wikiOpts').style.display = document.getElementById('srcWiki').checked ? '' : 'none';
+  document.getElementById('llmOpts').style.display = keyword ? 'none' : '';
+  document.getElementById('scopeLabel').style.display = mode === 'passage' && jsonEligible ? '' : 'none';
+  if (mode !== 'passage') targetModeEl.value = 'selection';
+  const grepRegex = document.getElementById('grepRegex').checked && keyword;
+  document.getElementById('mBm25').disabled = grepRegex || !bm25Ready;
+  document.getElementById('mVector').disabled = grepRegex;
+  const bm25Hint = document.getElementById('bm25Hint');
+  if (bm25Hint) bm25Hint.style.display = document.getElementById('srcRefs').checked && !bm25Ready ? '' : 'none';
+  document.getElementById('srcWeb').disabled = !webConfigured;
+  const flags = sourceFlags();
+  const sourceCount = [flags.dict, flags.grep || flags.bm25 || flags.vector, flags.wiki, flags.web].filter(Boolean).length;
+  if (mode === 'passage') queryBox.placeholder = '输入要查找相关资料的文本';
+  else if (mode === 'intent') queryBox.placeholder = '写下要找什么、要什么不要什么、希望怎么取舍';
+  else if (sourceCount > 1) queryBox.placeholder = '输入后，下方会说明每个来源怎样使用这段文字';
+  else if (flags.dict) queryBox.placeholder = '一行一条词头。空格留在词头里。* 任意长度，? 一个字';
+  else queryBox.placeholder = '一行一条。空格留在这一次查找里';
+  if (btnResume) btnResume.style.display = mode === 'passage' && targetModeEl.value === 'json' ? '' : 'none';
+  scheduleKeywordPreview();
+}
+
+function renderDictPick(dicts) {
+  const box = document.getElementById('dictPick');
+  if (!box || !Array.isArray(dicts)) return;
+  const prev = new Set(selectedDictIds());
+  box.innerHTML = '';
+  for (const d of dicts) {
+    const label = document.createElement('label');
+    label.className = 'source';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = d.id;
+    cb.checked = prev.size === 0 || prev.has(d.id);
+    cb.addEventListener('change', scheduleKeywordPreview);
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(' ' + (d.name || d.id)));
+    box.appendChild(label);
+  }
+}
+
+function scheduleKeywordPreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    if (currentMode() !== 'keyword') {
+      if (keywordPreviewEl) keywordPreviewEl.textContent = '';
+      return;
+    }
+    vscode.postMessage({
+      command: 'previewKeyword',
+      queryText: queryBox.value,
+      dictMatch: dictMatchMode(),
+      grepRegex: document.getElementById('grepRegex').checked,
+      sources: sourceFlags()
+    });
+  }, 180);
+}
+
+function applyMode(mode) {
+  const input = document.querySelector('input[name="searchMode"][value="' + mode + '"]');
+  if (input) input.checked = true;
+  syncOptionVisibility();
 }
 
 function renderHits(hits, groups, groupKind) {
@@ -1784,25 +2191,21 @@ function renderHits(hits, groups, groupKind) {
     });
     li.appendChild(cb);
 
-    const body = document.createElement('div');
-    body.className = 'hit-body';
-    const preview = document.createElement('div');
-    if (h.canDiff) {
-      preview.className = 'hit-preview-diff';
-      preview.title = ${JSON.stringify(commandHoverTitle('查看 diff', 'ai-proofread.referencePrep.showDiff'))};
-      preview.onclick = () => vscode.postMessage({ command: 'showDiff', hitId: h.hitId });
-    }
-    preview.innerHTML =
-      '<div class="hit-meta">' + esc(h.source) +
-      (h.refTag ? ' · ' + esc(h.refTag) : '') +
-      (h.matchedKey ? ' · ' + esc(h.matchedKey) : '') +
-      (h.file ? ' · ' + esc(h.file) + (h.line != null ? ':' + h.line : '') : '') +
-      (h.pageTitle ? ' · ' + esc(h.pageTitle) : '') +
-      (h.finalScore != null ? ' · score ' + Number(h.finalScore).toFixed(2) : '') +
-      (h.suggestedForExport === false ? ' · 未建议勾选' : '') +
-      (h.status === 'pruned' ? ' · pruned' : '') + '</div>' +
-      '<div>' + esc(h.snippet) + '</div>';
-    body.appendChild(preview);
+    const sourceLabel = h.source === 'dict' ? (h.dictName || '词典') : h.source;
+    const meta = document.createElement('div');
+    meta.className = 'hit-meta';
+    meta.textContent = [
+      sourceLabel,
+      h.refTag,
+      h.matchedKey,
+      h.file ? h.file + (h.line != null ? ':' + h.line : '') : '',
+      h.pageTitle,
+      h.finalScore != null ? 'score ' + Number(h.finalScore).toFixed(2) : '',
+      h.suggestedForExport === false ? '未建议勾选' : '',
+      h.status === 'pruned' ? 'pruned' : ''
+    ].filter(Boolean).join(' · ');
+    li.appendChild(meta);
+
     const actions = document.createElement('div');
     actions.className = 'hit-actions';
     if (h.canOpenEditor || h.canOpenBrowser) {
@@ -1827,26 +2230,34 @@ function renderHits(hits, groups, groupKind) {
       diff.onclick = () => vscode.postMessage({ command: 'showDiff', hitId: h.hitId });
       actions.appendChild(diff);
     }
-    body.appendChild(actions);
-    li.appendChild(body);
+    li.appendChild(actions);
+
+    const preview = document.createElement('div');
+    preview.className = 'hit-snippet';
+    if (h.canDiff) {
+      preview.classList.add('hit-preview-diff');
+      preview.title = ${JSON.stringify(commandHoverTitle('查看 diff', 'ai-proofread.referencePrep.showDiff'))};
+      preview.onclick = () => vscode.postMessage({ command: 'showDiff', hitId: h.hitId });
+    }
+    preview.textContent = h.snippet || '';
+    li.appendChild(preview);
     hitsEl.appendChild(li);
   }
 
   if (Array.isArray(groups) && groups.length) {
     const kind = (groups[0] && groups[0].groupKind) || groupKind || 'selection';
-    const unit = (kind === 'target' || kind === 'json') ? '条目' : '选区';
+    const unit = (kind === 'target' || kind === 'json') ? '条目' : (kind === 'line' ? '查询' : '选区');
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const header = document.createElement('li');
       header.className = 'hit-group';
       const title = (g.target || (unit + ' ' + (gi + 1)));
       const short = title.length > 100 ? title.slice(0, 100) + '…' : title;
+      const hitCount = (g.activeHits != null ? g.activeHits : (g.hits || []).length) + ' 条命中';
+      const roundPart = g.roundCount != null ? ' · ' + g.roundCount + ' 轮' : '';
       header.innerHTML =
-        '<div class="hit-group-title">' + unit + ' ' + (gi + 1) + '/' + groups.length + ' · ' + esc(short) + '</div>' +
-        '<div class="hit-group-meta">' +
-          (g.activeHits != null ? g.activeHits : (g.hits || []).length) + ' 条命中' +
-          (g.roundCount != null ? ' · ' + g.roundCount + ' 轮' : '') +
-        '</div>';
+        '<div class="hit-group-title">' + unit + ' ' + (gi + 1) + '/' + groups.length + ' · ' + esc(short) +
+        '<span class="hit-group-meta">' + hitCount + roundPart + '</span></div>';
       hitsEl.appendChild(header);
       for (const h of (g.hits || [])) appendHit(h);
     }
@@ -1869,17 +2280,59 @@ function postExport(command) {
 btnRun.onclick = () => {
   vscode.postMessage({
     command: 'run',
+    mode: currentMode(),
+    queryText: queryBox.value,
     enabledSources: getEnabledSources(),
+    sources: sourceFlags(),
+    dictMatch: dictMatchMode(),
+    grepRegex: document.getElementById('grepRegex').checked,
+    dictIds: selectedDictIds(),
     strength: strengthEl.value,
     targetMode: targetModeEl.value,
     controls: readControlsFromUi()
   });
 };
+queryBox.addEventListener('input', scheduleKeywordPreview);
+document.getElementById('srcDict').addEventListener('change', syncOptionVisibility);
+document.getElementById('srcRefs').addEventListener('change', syncOptionVisibility);
+document.getElementById('srcWiki').addEventListener('change', syncOptionVisibility);
+document.getElementById('srcWeb').addEventListener('change', syncOptionVisibility);
+document.getElementById('mGrep').addEventListener('change', scheduleKeywordPreview);
+document.getElementById('mBm25').addEventListener('change', scheduleKeywordPreview);
+document.getElementById('mVector').addEventListener('change', scheduleKeywordPreview);
+document.getElementById('grepRegex').addEventListener('change', syncOptionVisibility);
+document.querySelectorAll('input[name="searchMode"]').forEach(el => el.addEventListener('change', () => {
+  if (jsonLocked && currentMode() !== 'passage') unlockQueryBox();
+  if (currentMode() === 'keyword') {
+    document.getElementById('mGrep').checked = true;
+    document.getElementById('mBm25').checked = false;
+    document.getElementById('mVector').checked = false;
+  } else if (document.getElementById('srcRefs').checked) {
+    document.getElementById('mGrep').checked = true;
+    document.getElementById('mBm25').checked = true;
+    document.getElementById('mVector').checked = true;
+  }
+  syncOptionVisibility();
+}));
+document.querySelectorAll('input[name="dictMatch"]').forEach(el => el.addEventListener('change', scheduleKeywordPreview));
+btnFillSelection.onclick = () => {
+  if (!latestSelectionText) return;
+  if (jsonLocked) unlockQueryBox(latestSelectionText);
+  else queryBox.value = latestSelectionText;
+  if (targetModeEl.value === 'json') targetModeEl.value = 'selection';
+  scheduleKeywordPreview();
+};
+if (btnUseJson) {
+  btnUseJson.onclick = () => applyJsonLock();
+}
 if (btnResume) {
   btnResume.onclick = () => {
     vscode.postMessage({
       command: 'run',
+      mode: 'passage',
+      queryText: queryBox.value,
       enabledSources: getEnabledSources(),
+      sources: sourceFlags(),
       strength: strengthEl.value,
       targetMode: 'json',
       resume: true,
@@ -1918,7 +2371,12 @@ document.querySelectorAll('.panel-footer-commands [data-action="panelRun"]').for
 btnCancel.onclick = () => vscode.postMessage({ command: 'cancel' });
 document.getElementById('btnReplay').onclick = () => vscode.postMessage({ command: 'replay' });
 document.getElementById('btnRefresh').onclick = () => vscode.postMessage({ command: 'refreshState' });
-targetModeEl.addEventListener('change', updateExportBarMode);
+targetModeEl.addEventListener('change', () => {
+  if (targetModeEl.value === 'json') applyJsonLock();
+  else if (jsonLocked) unlockQueryBox();
+  updateExportBarMode();
+  syncOptionVisibility();
+});
 /** 仅在文档类型变化时自动切换目标模式，避免覆盖用户手动选择 */
 let lastDocIsJson = undefined;
 document.getElementById('btnSelectAll').onclick = () => {
@@ -1938,9 +2396,18 @@ document.getElementById('btnSelectNone').onclick = () => {
 document.getElementById('btnExportMd').onclick = () => postExport('exportSelectedMd');
 document.getElementById('btnExportJson').onclick = () => postExport('exportSelectedJson');
 document.getElementById('btnMergeJson').onclick = () => postExport('mergeSelectedIntoJson');
-document.querySelectorAll('.panel-footer-commands [data-cmd]').forEach((el) => {
+document.querySelectorAll('[data-cmd]').forEach((el) => {
   el.addEventListener('click', () => {
-    vscode.postMessage({ command: 'runCommand', commandId: el.getAttribute('data-cmd') });
+    const commandId = el.getAttribute('data-cmd');
+    const external = commandId && (
+      commandId.indexOf('searchSelection') >= 0 ||
+      commandId.indexOf('citation.') >= 0
+    );
+    vscode.postMessage({
+      command: 'runCommand',
+      commandId,
+      queryText: external ? (jsonLocked ? latestSelectionText : queryBox.value) : ''
+    });
   });
 });
 updateExportBarMode();
@@ -1948,30 +2415,52 @@ updateExportBarMode();
 window.addEventListener('message', (ev) => {
   const msg = ev.data;
   if (msg.type === 'state') {
-    renderSources(msg.sources || [], msg.enabledSources || []);
+    webConfigured = !!msg.webConfigured;
+    bm25Ready = msg.bm25IndexReady !== false;
+    jsonEligible = !!msg.jsonEligible;
+    jsonFileName = msg.jsonFileName || '';
+    latestSelectionText = msg.selectionText || '';
+    btnFillSelection.style.display = latestSelectionText.trim() ? '' : 'none';
+    if (btnUseJson) btnUseJson.style.display = jsonEligible ? '' : 'none';
+    if (!jsonEligible) {
+      if (jsonLocked) unlockQueryBox();
+      if (targetModeEl.value === 'json') targetModeEl.value = 'selection';
+    } else if (jsonLocked) {
+      queryBox.value = jsonFileName;
+      queryBox.readOnly = true;
+    }
+    if (msg.dicts) renderDictPick(msg.dicts);
     if (msg.strength) strengthEl.value = msg.strength;
     if (msg.strengthPresets) strengthPresets = msg.strengthPresets;
     fillWikiLangSelects(msg.wikiLangs);
     if (msg.controls) applyControlsToUi(msg.controls);
-    previewEl.value = msg.selectionPreview || (msg.hasSelection ? '' : '（无选区 — 请先在文稿中选中文本，再点「刷新状态」或「开始准备」）');
-    targetDocEl.textContent = msg.documentLabel
-      ? ('目标：' + msg.documentLabel)
-      : '目标：尚未关联编辑器（请先打开文稿）';
-    if (typeof msg.isJson === 'boolean' && msg.isJson !== lastDocIsJson) {
-      lastDocIsJson = msg.isJson;
-      targetModeEl.value = msg.isJson ? 'json' : 'selection';
+    if (msg.applyPrefs && !prefsApplied && !presetApplied) {
+      const mode = msg.queryMode || 'passage';
+      applyMode(mode);
+      applyLibraryOnlySources();
+      prefsApplied = true;
     }
+    const webLabel = document.getElementById('srcWeb');
+    if (webLabel && webLabel.parentElement) {
+      webLabel.parentElement.title = webConfigured ? '网页搜索' : '请配置 DeepSeek 或 IQS API Key';
+    }
+    targetDocEl.textContent = msg.documentLabel ? msg.documentLabel : '尚未打开文稿';
+    syncOptionVisibility();
     updateExportBarMode();
-    const webBtn = document.getElementById('btnWebSearch');
-    if (webBtn) {
-      const on = !!msg.webConfigured;
-      webBtn.disabled = !on;
-      webBtn.style.opacity = on ? '' : '0.5';
-      webBtn.style.cursor = on ? '' : 'not-allowed';
-      webBtn.style.textDecoration = on ? '' : 'none';
-      webBtn.textContent = on ? 'Web' : 'Web（未配置）';
-      webBtn.title = on ? '通用网页搜索（DeepSeek Search 或 IQS）' : '请配置 DeepSeek 或 IQS API Key';
+  } else if (msg.type === 'preset') {
+    presetApplied = true;
+    prefsApplied = true;
+    applyMode(msg.mode || 'passage');
+    if (Array.isArray(msg.sources)) applySourceChecks(msg.sources);
+    if (msg.jsonScope && jsonEligible) applyJsonLock();
+    else if (msg.fillSelection && (msg.selectionText || latestSelectionText)) {
+      const text = msg.selectionText || latestSelectionText;
+      if (jsonLocked) unlockQueryBox(text);
+      else queryBox.value = text;
     }
+    syncOptionVisibility();
+  } else if (msg.type === 'keywordPreview') {
+    if (keywordPreviewEl) keywordPreviewEl.textContent = (msg.lines || []).join('\\n');
   } else if (msg.type === 'clearTimeline') {
     clearTimeline();
     planPanel.classList.remove('visible');

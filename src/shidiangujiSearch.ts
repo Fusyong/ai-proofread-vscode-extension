@@ -11,8 +11,8 @@ function normalizeQuery(raw: string): string {
 /**
  * 在识典古籍网站全文检索当前选中文本（系统默认浏览器打开搜索页）
  */
-export async function searchSelectionInShidianguji(editor: vscode.TextEditor): Promise<void> {
-    const selection = editor.document.getText(editor.selection);
+export async function searchSelectionInShidianguji(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
+    const selection = (queryOverride && queryOverride.trim()) || editor.document.getText(editor.selection);
     if (!selection) {
         vscode.window.showInformationMessage('请先选择要搜索的文本');
         return;

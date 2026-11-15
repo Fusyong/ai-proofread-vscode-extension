@@ -16,7 +16,7 @@ import {
     type WikiPageCacheEntry,
     type WikiSearchCacheEntry,
 } from './wikiCache';
-import { pickBestSearchTitle } from './wikiTitlePick';
+import { isDisambiguationTitle, pickBestSearchTitle } from './wikiTitlePick';
 
 const EXTENSION_VERSION = '1.11.2';
 
@@ -96,6 +96,18 @@ export interface WikimediaClientOptions {
 
 function buildUserAgent(contactUrl: string): string {
     return `AI-Proofread-Extension/${EXTENSION_VERSION} (${contactUrl}) referencePrep-wikipedia-bot`;
+}
+
+function stripWikiSnippet(html: string): string {
+    return html
+        .replace(/<[^>]+>/g, '')
+        .replace(/&quot;/g, '"')
+        .replace(/&#039;|&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function wikiApiBase(lang: WikipediaLang): string {
@@ -200,6 +212,60 @@ export class WikimediaClient {
         });
 
         return result ?? null;
+    }
+
+    /** 关键词方式：一条检索式返回多条标题和摘录，不拉全文。 */
+    async searchSnippets(
+        lang: WikipediaLang,
+        term: string,
+        limit = 8
+    ): Promise<Array<{ title: string; snippet: string; url: string }>> {
+        const srlimit = Math.max(1, Math.min(10, limit));
+        const result = await this.limiter.schedule(async () => {
+            const started = Date.now();
+            const res = await axios.get(wikiApiBase(lang), {
+                params: {
+                    action: 'query',
+                    list: 'search',
+                    srsearch: term,
+                    srlimit,
+                    srprop: 'snippet',
+                    format: 'json',
+                    maxlag: 1,
+                    redirects: 1,
+                },
+                headers: {
+                    'User-Agent': this.userAgent,
+                    'Accept-Encoding': 'gzip, deflate',
+                },
+                httpsAgent: wikiHttpsAgent,
+                proxy: wikiAxiosProxy,
+                validateStatus: () => true,
+                timeout: 30000,
+            });
+            const durationMs = Date.now() - started;
+            const rows: Array<{ title: string; snippet: string; url: string }> = [];
+            const search = (res.data as { query?: { search?: Array<{ title?: string; snippet?: string }> } })?.query
+                ?.search;
+            if (Array.isArray(search)) {
+                for (const row of search) {
+                    if (!row.title) continue;
+                    const snippet = stripWikiSnippet(row.snippet ?? '');
+                    rows.push({
+                        title: row.title,
+                        snippet,
+                        url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(row.title.replace(/ /g, '_'))}`,
+                    });
+                }
+            }
+            return {
+                result: rows,
+                status: res.status,
+                retryAfterSec: parseRetryAfter(res.headers),
+                durationMs,
+            };
+        });
+        return result ?? [];
     }
 
     async fetchPages(lang: WikipediaLang, titles: string[]): Promise<WikipediaPageResult[]> {

@@ -49,7 +49,7 @@ export function buildReferencePrepSystemPrompt(params: {
     const targetKind = params.targetKind ?? 'manuscript';
     const targetIntro =
         targetKind === 'search_intent'
-            ? '用户给出检索意图描述（说明希望在词典与参考资料中查找什么内容）、已检索到的 corpus 摘要、此前规划 prior_plans，以及可用/禁用的资料来源。'
+            ? '用户给出检索意图描述（说明希望在词典与参考资料中查找什么内容，以及只要、不要、优先等取舍）。这些取舍必须体现在 query 的选择和 priority 上。另附已检索到的 corpus 摘要、此前规划 prior_plans，以及可用/禁用的资料来源。'
             : targetKind === 'citation_selection'
               ? '用户给出书稿中选中的一段引文（citation_selection），需在词典与参考资料中检索可佐证或相关的原文出处；另附 corpus 摘要、prior_plans 与可用/禁用的资料来源。'
               : '用户给出 target 文本、已检索到的 corpus 摘要、此前规划 prior_plans，以及可用/禁用的资料来源。';

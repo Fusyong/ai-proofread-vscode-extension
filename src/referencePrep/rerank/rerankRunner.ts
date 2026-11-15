@@ -1,4 +1,5 @@
 import type { CorpusHit } from '../schema';
+import type { ReferencePrepTargetKind } from '../referencePrepPrompt';
 import { getRerankConfig, getReferencePrepRerankLlmConfig } from '../config';
 import { referencePrepLlmGenerateJson } from '../referencePrepLlm';
 import {
@@ -15,6 +16,7 @@ import { assignRefTags } from '../retrieval/fusion';
 export async function runLlmRerank(params: {
     target: string;
     hits: CorpusHit[];
+    targetKind?: ReferencePrepTargetKind;
 }): Promise<CorpusHit[]> {
     const cfg = getRerankConfig();
     if (!cfg.enabled || params.hits.length === 0) return params.hits;
@@ -26,8 +28,8 @@ export async function runLlmRerank(params: {
     const raw = await referencePrepLlmGenerateJson({
         platform,
         model,
-        systemPrompt: buildRerankSystemPrompt(cfg.includeReason),
-        userPrompt: buildRerankUserPrompt(params.target, candidates),
+        systemPrompt: buildRerankSystemPrompt(cfg.includeReason, params.targetKind),
+        userPrompt: buildRerankUserPrompt(params.target, candidates, params.targetKind),
         disableThinking,
         logTag: 'referencePrepRerank',
     });

@@ -551,6 +551,81 @@ export class ReferenceStore {
         return hits;
     }
 
+    /**
+     * 每一行单独打分。语料只加载、分词一次。
+     * 索引不存在或 jieba 不可用时返回 indexReady: false。
+     */
+    async searchBm25Lines(
+        lines: string[],
+        topK: number = 25
+    ): Promise<{ indexReady: boolean; byLine: Bm25Hit[][] }> {
+        const phrases = lines.map((t) => t.trim()).filter((t) => t.length > 0);
+        if (!phrases.length) return { indexReady: true, byLine: [] };
+        const dbPath = this.getDbPath();
+        if (!dbPath || !fs.existsSync(dbPath)) return { indexReady: false, byLine: [] };
+
+        const db = await this.ensureDb();
+        let result: { columns: string[]; values: unknown[][] }[];
+        try {
+            result = db.exec(
+                `SELECT id, file_path, content, start_line, end_line, paragraph_idx, sentence_idx FROM ${TABLE_NAME}`
+            );
+        } catch {
+            return { indexReady: false, byLine: [] };
+        }
+        if (!result.length || !result[0].values.length) return { indexReady: true, byLine: phrases.map(() => []) };
+
+        const distDir = path.join(this.context.extensionPath, 'dist');
+        const customDictPath = vscode.workspace.getConfiguration('ai-proofread.jieba').get<string>('customDictPath', '');
+        let cut: (text: string, hmm?: boolean) => string[];
+        try {
+            const jieba = getJiebaWasm(distDir, customDictPath || undefined);
+            const cutMode = vscode.workspace.getConfiguration('ai-proofread.jieba').get<'default' | 'search'>('cutMode', 'default');
+            cut =
+                cutMode === 'search' && typeof jieba.cut_for_search === 'function'
+                    ? (text, hmm) => jieba.cut_for_search(text, hmm)
+                    : (text, hmm) => jieba.cut(text, hmm);
+        } catch {
+            return { indexReady: false, byLine: [] };
+        }
+
+        const cols = result[0].columns;
+        const byId = new Map<number, Record<string, unknown>>();
+        const docs: Bm25Document[] = [];
+        for (const row of result[0].values) {
+            const obj = cols.reduce((a, c, i) => ({ ...a, [c]: row[i] }), {} as Record<string, unknown>);
+            const id = obj.id as number;
+            byId.set(id, obj);
+            const tokens = tokenizeWithJieba(String(obj.content ?? ''), cut);
+            docs.push({ id, tokens, tf: buildTermFrequency(tokens) });
+        }
+
+        const byLine: Bm25Hit[][] = [];
+        for (const phrase of phrases) {
+            const queryTokens = tokenizeWithJieba(phrase, cut);
+            const whole = phrase.trim().toLowerCase();
+            if (whole.length >= 2) queryTokens.push(whole);
+            const ranked = scoreBm25(docs, queryTokens, { topK });
+            const hits: Bm25Hit[] = [];
+            for (const r of ranked) {
+                const obj = byId.get(r.id);
+                if (!obj) continue;
+                hits.push({
+                    id: r.id,
+                    file_path: obj.file_path as string,
+                    content: obj.content as string,
+                    start_line: obj.start_line != null ? (obj.start_line as number) : undefined,
+                    end_line: obj.end_line != null ? (obj.end_line as number) : undefined,
+                    paragraph_idx: obj.paragraph_idx as number,
+                    sentence_idx: obj.sentence_idx as number,
+                    score: r.score,
+                });
+            }
+            byLine.push(hits);
+        }
+        return { indexReady: true, byLine };
+    }
+
     /** 供向量索引构建：返回全部句子（上限可配置） */
     async getAllSentences(limit = 50000): Promise<RefSentenceRow[]> {
         const db = await this.ensureDb();

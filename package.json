@@ -2,7 +2,7 @@
   "name": "ai-proofreader",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "engines": {
     "vscode": "^1.85.0",
     "node": ">=18.12.1"
@@ -1379,19 +1379,19 @@
           "order": 37.94,
           "type": "boolean",
           "default": true,
-          "description": "是否启用轻量向量检索（字符 n-gram）。"
+          "description": "是否启用二字重合检索（相邻两字的词频余弦，来源 id 为 vector）。"
         },
         "ai-proofread.referencePrep.vector.topK": {
           "order": 37.95,
           "type": "number",
           "default": 20,
-          "description": "向量检索 topK。"
+          "description": "二字重合检索 topK。"
         },
         "ai-proofread.referencePrep.vector.minScore": {
           "order": 37.96,
           "type": "number",
           "default": 0.15,
-          "description": "向量相似度最低阈值。"
+          "description": "二字重合余弦最低阈值。"
         },
         "ai-proofread.referencePrep.scoring.weights": {
           "order": 37.97,

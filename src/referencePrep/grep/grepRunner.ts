@@ -59,10 +59,16 @@ function listMdFiles(root: string, scopePaths?: string[]): string[] {
     return out;
 }
 
-function grepFile(filePath: string, pattern: string, caseInsensitive: boolean): number[] {
+function grepFile(
+    filePath: string,
+    pattern: string,
+    caseInsensitive: boolean,
+    fixedStrings = false
+): number[] {
     const args = ['--line-number', '--no-heading', '--max-count', '80'];
     if (caseInsensitive) args.push('-i');
-    args.push(pattern, filePath);
+    if (fixedStrings) args.push('-F');
+    args.push('--', pattern, filePath);
     const res = spawnSync(getRgPath(), args, { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
     if (res.status !== 0 && !res.stdout) return [];
     const lines: number[] = [];
@@ -80,6 +86,52 @@ export function buildRgCommand(filePath: string, pattern: string, caseInsensitiv
     return `rg ${args.join(' ')}`;
 }
 
+/**
+ * 关键词方式：每个模式在资料库根目录上只启动一次 ripgrep，并标明命中来自哪一条模式。
+ */
+export function grepPatternsInReferencesRoot(params: {
+    referencesRoot: string;
+    patterns: string[];
+    fixedStrings: boolean;
+    maxHitsPerPattern?: number;
+}): Array<{ pattern: string; file: string; line: number; text: string }> {
+    const root = path.normalize(params.referencesRoot);
+    if (!fs.existsSync(root)) return [];
+    const maxHits = params.maxHitsPerPattern ?? 40;
+    const out: Array<{ pattern: string; file: string; line: number; text: string }> = [];
+    for (const pattern of params.patterns) {
+        if (!pattern.trim()) continue;
+        const args = [
+            '--line-number',
+            '--no-heading',
+            '-i',
+            '-g',
+            '*.md',
+            '-g',
+            '*.markdown',
+            '-g',
+            '*.txt',
+            '--max-count',
+            String(maxHits),
+        ];
+        if (params.fixedStrings) args.push('-F');
+        args.push('--', pattern, root);
+        const res = spawnSync(getRgPath(), args, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+        if (res.status !== 0 && !res.stdout) continue;
+        let n = 0;
+        for (const row of String(res.stdout || '').split('\n')) {
+            if (!row || n >= maxHits) continue;
+            const m = row.match(/^(.*?):(\d+):(.*)$/);
+            if (!m) continue;
+            const abs = m[1];
+            const rel = path.relative(root, abs).replace(/\\/g, '/') || abs;
+            out.push({ pattern, file: rel, line: parseInt(m[2], 10), text: m[3] });
+            n += 1;
+        }
+    }
+    return out;
+}
+
 export function runGrepInReferences(params: {
     referencesRoot: string;
     patterns: string[];
@@ -87,6 +139,7 @@ export function runGrepInReferences(params: {
     contextLines: number;
     maxFiles?: number;
     scopePaths?: string[];
+    fixedStrings?: boolean;
 }): RawGrepLineHit[] {
     const root = path.normalize(params.referencesRoot);
     if (!fs.existsSync(root)) return [];
@@ -100,7 +153,7 @@ export function runGrepInReferences(params: {
         const relFile = path.relative(root, file).replace(/\\/g, '/') || file;
         for (const pattern of params.patterns) {
             if (!pattern.trim()) continue;
-            const matchedLines = grepFile(file, pattern, true);
+            const matchedLines = grepFile(file, pattern, true, params.fixedStrings === true);
             for (const lineNo of matchedLines) {
                 hits.push({
                     file: relFile,

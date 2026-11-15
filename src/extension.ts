@@ -84,9 +84,6 @@ import { setExtensionContext } from './extensionContextHolder';
 import { convertOpencc, type OpenccLocale } from './opencc';
 import { DictPrepPromptManager } from './localDict/dictPrepPromptManager';
 import { registerDictPrepPromptsView, type DictPrepPromptTreeItem } from './localDict/dictPrepPromptsView';
-import { LocalDictQueryCommandHandler } from './commands/localDictQueryCommandHandler';
-import { GrepSearchCommandHandler } from './commands/grepSearchCommandHandler';
-import { SearchCommandHandler } from './commands/searchCommandHandler';
 import { registerReferencePrepConsole } from './ui/referencePrepWebview';
 import { registerModelRoutesView } from './modelRoutes/modelRoutesView';
 import { ModelRoutesCommandHandler } from './modelRoutes/modelRoutesCommandHandler';
@@ -158,10 +155,7 @@ export async function activate(context: vscode.ExtensionContext) {
         webviewManager,
         referencePrepResultsProvider
     );
-    const localDictQueryHandler = new LocalDictQueryCommandHandler();
-    const grepSearchHandler = new GrepSearchCommandHandler(referencePrepResultsProvider);
-    const searchHandler = new SearchCommandHandler(referencePrepResultsProvider);
-    registerReferencePrepConsole(context, referencePrepHandler, referencePrepResultsProvider);
+    const searchPanel = registerReferencePrepConsole(context, referencePrepHandler, referencePrepResultsProvider);
     const { provider: citationTreeProvider, treeView: citationTreeView } = registerCitationView(context);
     const citationHandler = new CitationCommandHandler(
         context,
@@ -571,54 +565,55 @@ export async function activate(context: vscode.ExtensionContext) {
             await utilityHandler.handleMergeTwoFilesCommand(editor);
         }),
 
-        vscode.commands.registerCommand('ai-proofread.prepareReferencesSelection', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor) {
-                vscode.window.showInformationMessage('No active editor!');
-                return;
-            }
-            await referencePrepHandler.handlePrepareReferencesSelection(editor, context);
+        vscode.commands.registerCommand('ai-proofread.prepareReferencesSelection', () => {
+            searchPanel.openPreset({
+                mode: 'passage',
+                sources: ['dict', 'grep_md', 'bm25', 'vector'],
+                fillSelection: true,
+            });
         }),
 
-        vscode.commands.registerCommand('ai-proofread.prepareReferencesJson', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor) {
-                vscode.window.showInformationMessage('No active editor!');
-                return;
-            }
-            await referencePrepHandler.handlePrepareReferencesFromEditor(editor, context);
+        vscode.commands.registerCommand('ai-proofread.prepareReferencesJson', () => {
+            searchPanel.openPreset({
+                mode: 'passage',
+                sources: ['dict', 'grep_md', 'bm25', 'vector'],
+                jsonScope: true,
+            });
         }),
 
-        vscode.commands.registerCommand('ai-proofread.queryLocalDictSelection', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor) {
-                vscode.window.showInformationMessage('No active editor!');
-                return;
-            }
-            await localDictQueryHandler.handleQuerySelectionCommand(editor, context);
+        vscode.commands.registerCommand('ai-proofread.queryLocalDictSelection', () => {
+            searchPanel.openPreset({
+                mode: 'keyword',
+                sources: ['dict'],
+                fillSelection: true,
+            });
         }),
 
-        vscode.commands.registerCommand('ai-proofread.search.dictPrep', async () => {
-            await searchHandler.handleDictPrep(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.dictPrep', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['dict'], fillSelection: true });
         }),
-        vscode.commands.registerCommand('ai-proofread.search.refsGrep', async () => {
-            await searchHandler.handleRefsGrep(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.refsGrep', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['grep_md'], fillSelection: true });
         }),
-        vscode.commands.registerCommand('ai-proofread.search.refsBm25', async () => {
-            await searchHandler.handleRefsBm25(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.refsBm25', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['bm25'], fillSelection: true });
         }),
-        vscode.commands.registerCommand('ai-proofread.search.refsVector', async () => {
-            await searchHandler.handleRefsVector(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.refsVector', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['vector'], fillSelection: true });
         }),
-        vscode.commands.registerCommand('ai-proofread.search.wikipedia', async () => {
-            await searchHandler.handleWikipedia(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.wikipedia', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['wikipedia'], fillSelection: true });
         }),
-        vscode.commands.registerCommand('ai-proofread.search.web', async () => {
-            await searchHandler.handleWeb(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.search.web', () => {
+            searchPanel.openPreset({ mode: 'intent', sources: ['web'], fillSelection: true });
         }),
 
-        vscode.commands.registerCommand('ai-proofread.llmGrepSearchReferences', async () => {
-            await grepSearchHandler.handleLlmGrepSearchCommand(vscode.window.activeTextEditor, context);
+        vscode.commands.registerCommand('ai-proofread.llmGrepSearchReferences', () => {
+            searchPanel.openPreset({
+                mode: 'intent',
+                sources: ['dict', 'grep_md', 'bm25', 'vector'],
+                fillSelection: true,
+            });
         }),
 
         vscode.commands.registerCommand('ai-proofread.referencePrep.openView', async () => {
@@ -667,31 +662,31 @@ export async function activate(context: vscode.ExtensionContext) {
         }),
 
         // 注册在PDF中搜索选中文本命令
-        vscode.commands.registerCommand('ai-proofread.searchSelectionInPDF', async () => {
+        vscode.commands.registerCommand('ai-proofread.searchSelectionInPDF', async (query?: string) => {
             const editor = vscode.window.activeTextEditor;
             if (!editor) {
                 vscode.window.showInformationMessage('请先打开PDF对应的Markdown文件并选择要搜索的文本');
                 return;
             }
-            await utilityHandler.handleSearchSelectionInPDFCommand(editor);
+            await utilityHandler.handleSearchSelectionInPDFCommand(editor, typeof query === 'string' ? query : undefined);
         }),
 
-        vscode.commands.registerCommand('ai-proofread.searchSelectionInShidianguji', async () => {
+        vscode.commands.registerCommand('ai-proofread.searchSelectionInShidianguji', async (query?: string) => {
             const editor = vscode.window.activeTextEditor;
             if (!editor) {
                 vscode.window.showInformationMessage('请先打开文件并选择要搜索的文本');
                 return;
             }
-            await utilityHandler.handleSearchSelectionInShidiangujiCommand(editor);
+            await utilityHandler.handleSearchSelectionInShidiangujiCommand(editor, typeof query === 'string' ? query : undefined);
         }),
 
-        vscode.commands.registerCommand('ai-proofread.searchSelectionInAncientbooks', async () => {
+        vscode.commands.registerCommand('ai-proofread.searchSelectionInAncientbooks', async (query?: string) => {
             const editor = vscode.window.activeTextEditor;
             if (!editor) {
                 vscode.window.showInformationMessage('请先打开文件并选择要搜索的文本');
                 return;
             }
-            await utilityHandler.handleSearchSelectionInAncientbooksCommand(editor);
+            await utilityHandler.handleSearchSelectionInAncientbooksCommand(editor, typeof query === 'string' ? query : undefined);
         }),
 
         // 注册比较两个文件命令
@@ -925,13 +920,16 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('ai-proofread.citation.searchInPdf', (nodeOrItem?: unknown) => {
             citationHandler.handleSearchInPdfCommand(nodeOrItem as import('./citation/citationTreeProvider').CitationTreeNode | { id?: string } | undefined);
         }),
-        vscode.commands.registerCommand('ai-proofread.searchSelectionInReferences', async () => {
+        vscode.commands.registerCommand('ai-proofread.searchSelectionInReferences', async (query?: string) => {
             const editor = vscode.window.activeTextEditor;
             if (!editor) {
                 vscode.window.showInformationMessage('请先打开文件并选择要搜索的文本');
                 return;
             }
-            await citationHandler.handleSearchSelectionInReferencesCommand(editor);
+            await citationHandler.handleSearchSelectionInReferencesCommand(
+                editor,
+                typeof query === 'string' ? query : undefined
+            );
         }),
         vscode.commands.registerCommand('ai-proofread.duplicate.scanDocument', async () => {
             await setDuplicatesVisible(true);

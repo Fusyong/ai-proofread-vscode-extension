@@ -43,7 +43,7 @@ export function wikiTitleRelevance(title: string, term: string): number {
 /** 低于此分视为不相关（避免仅因「波尔塔」二字命中「波尔塔瓦」） */
 const WIKI_TITLE_RELEVANCE_MIN = 50;
 
-function isDisambiguationTitle(title: string): boolean {
+export function isDisambiguationTitle(title: string): boolean {
     return /消歧义|disambiguation/i.test(title);
 }
 

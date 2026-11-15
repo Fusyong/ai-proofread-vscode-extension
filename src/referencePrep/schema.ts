@@ -156,6 +156,9 @@ export interface IndexVersions {
 /** 过程记录来源：MD 随意选段 vs JSON 切分条目（二者不可混用） */
 export type ReferencePrepOrigin = 'selection' | 'json_item';
 
+/** 检索面板的三种查找方式。缺省的旧记录仍可重放。 */
+export type SearchQueryMode = 'keyword' | 'passage' | 'intent';
+
 export interface ReferencePrepProcessFileV010 {
     version: '0.1.0';
     sourceJsonPath?: string;
@@ -181,6 +184,8 @@ export interface ReferencePrepProcessFileV020 extends Omit<ReferencePrepProcessF
     indexVersions?: IndexVersions;
     /** MD 选段 vs JSON 条目；缺省时由锚点扩展名推断 */
     prepOrigin?: ReferencePrepOrigin;
+    /** 检索面板查找方式。旧记录没有该字段，重放时按 prepOrigin 处理。 */
+    queryMode?: SearchQueryMode;
     /** JSON 批量时的条目下标（0-based） */
     jsonItemIndex?: number;
 }
@@ -203,6 +208,7 @@ export interface ReferencePrepRecord {
     catalogSnapshotId?: string;
     indexVersions?: IndexVersions;
     prepOrigin?: ReferencePrepOrigin;
+    queryMode?: SearchQueryMode;
     jsonItemIndex?: number;
 }
 
@@ -278,6 +284,7 @@ export function workingProcessFromRecord(
         catalogSnapshotId: record.catalogSnapshotId,
         indexVersions: record.indexVersions,
         prepOrigin: record.prepOrigin,
+        queryMode: record.queryMode,
         jsonItemIndex: record.jsonItemIndex,
     };
 }
@@ -298,6 +305,7 @@ export function recordFromWorkingProcess(proc: ReferencePrepProcessFileV020): Re
         catalogSnapshotId: proc.catalogSnapshotId,
         indexVersions: proc.indexVersions,
         prepOrigin: proc.prepOrigin,
+        queryMode: proc.queryMode,
         jsonItemIndex: proc.jsonItemIndex,
     };
 }

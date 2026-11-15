@@ -13,6 +13,7 @@ import {
     REFERENCE_SOURCE_OPTIONS,
 } from '../referencePrep/referencePrepSession';
 import type { PrepEventListener } from '../referencePrep/prepEvents';
+import type { ReferencePrepTargetKind } from '../referencePrep/referencePrepPrompt';
 import { WebviewManager } from '../ui/webviewManager';
 
 export interface PrepForSelectionParams {
@@ -33,6 +34,7 @@ export interface PrepForSelectionParams {
     /** 是否打开 mergedReference 未保存预览（默认否；结果见侧栏/检索面板） */
     openMergedPreview?: boolean;
     showInformationMessage?: boolean;
+    targetKind?: ReferencePrepTargetKind;
 }
 
 export class ReferencePrepCommandHandler {
@@ -126,7 +128,7 @@ export class ReferencePrepCommandHandler {
             context: params.context,
             enabledSources: params.enabledSources,
             strength: params.strength,
-            targetKind: 'manuscript',
+            targetKind: params.targetKind ?? 'manuscript',
             prepOrigin: 'selection',
             freshProcess: params.freshProcess ?? true,
             continuation: params.continuation,
