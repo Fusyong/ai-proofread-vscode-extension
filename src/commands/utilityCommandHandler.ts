@@ -27,6 +27,7 @@ import {
     deleteExcessBlankLines,
     type DeleteExcessBlankLinesOptions
 } from '../excessBlankLines';
+import { deleteParagraphLeadingSpaces } from '../paragraphLeadingSpaces';
 import {
     DEFAULT_FORM_FEED_REPLACE_OPTIONS,
     replaceFormFeeds,
@@ -812,6 +813,45 @@ export class UtilityCommandHandler {
             vscode.window.showInformationMessage('多余空行已删除！');
         } catch (error) {
             ErrorUtils.showError(error, '删除多余空行时出错：');
+        }
+    }
+
+    /**
+     * 处理删除段落左侧空格命令。
+     * 无选区时处理全文，有选区时只处理选区。
+     */
+    public async handleDeleteParagraphLeadingSpacesCommand(editor: vscode.TextEditor): Promise<void> {
+        if (!editor) {
+            vscode.window.showInformationMessage('No active editor!');
+            return;
+        }
+
+        try {
+            const document = editor.document;
+            const selection = editor.selection;
+            const text = selection.isEmpty ? document.getText() : document.getText(selection);
+            const processedText = deleteParagraphLeadingSpaces(text);
+
+            if (processedText === text) {
+                vscode.window.showInformationMessage('没有需要删除的段落左侧空格。');
+                return;
+            }
+
+            await editor.edit((editBuilder) => {
+                if (selection.isEmpty) {
+                    const fullRange = new vscode.Range(
+                        document.positionAt(0),
+                        document.positionAt(document.getText().length)
+                    );
+                    editBuilder.replace(fullRange, processedText);
+                } else {
+                    editBuilder.replace(selection, processedText);
+                }
+            });
+
+            vscode.window.showInformationMessage('段落左侧空格已删除！');
+        } catch (error) {
+            ErrorUtils.showError(error, '删除段落左侧空格时出错：');
         }
     }
 

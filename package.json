@@ -470,6 +470,11 @@
         "category": "%category%"
       },
       {
+        "command": "ai-proofread.deleteParagraphLeadingSpaces",
+        "title": "%cmd.deleteParagraphLeadingSpaces.title%",
+        "category": "%category%"
+      },
+      {
         "command": "ai-proofread.replaceFormFeeds",
         "title": "%cmd.replaceFormFeeds.title%",
         "category": "%category%"
@@ -2773,6 +2778,11 @@
         },
         {
           "command": "ai-proofread.deleteExcessBlankLines",
+          "group": "ai-proofread@13",
+          "when": "resourceLangId == markdown || resourceLangId == text || resourceLangId == context || resourceLangId == tex || resourceLangId == latex"
+        },
+        {
+          "command": "ai-proofread.deleteParagraphLeadingSpaces",
           "group": "ai-proofread@13",
           "when": "resourceLangId == markdown || resourceLangId == text || resourceLangId == context || resourceLangId == tex || resourceLangId == latex"
         },

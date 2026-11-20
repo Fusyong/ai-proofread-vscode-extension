@@ -830,6 +830,10 @@ export class WebviewManager {
                     await runWithWorkingEditor('ai-proofread.deleteExcessBlankLines');
                     break;
                 }
+                case 'deleteParagraphLeadingSpaces': {
+                    await runWithWorkingEditor('ai-proofread.deleteParagraphLeadingSpaces');
+                    break;
+                }
                 case 'replaceFormFeeds': {
                     await runWithWorkingEditor('ai-proofread.replaceFormFeeds');
                     break;
@@ -1005,6 +1009,7 @@ export class WebviewManager {
                     <button class="action-button" onclick="handleAction('alignHeadings')" title="${commandHoverTitle('请先并排打开两个文件，再检查标题是否一致', 'ai-proofread.alignHeadings')}">对齐标题</button>
                     <button class="action-button" onclick="handleAction('formatParagraphs')" title="${commandHoverTitle('整理段落', 'ai-proofread.formatParagraphs')}">整理段落</button>
                     <button class="action-button" onclick="handleAction('deleteExcessBlankLines')" title="${commandHoverTitle('删除多余空行', 'ai-proofread.deleteExcessBlankLines')}">删除多余空行</button>
+                    <button class="action-button" onclick="handleAction('deleteParagraphLeadingSpaces')" title="${commandHoverTitle('按空行分段，删掉各行共有的行首半角空格，保留第一行多出来的缩进', 'ai-proofread.deleteParagraphLeadingSpaces')}">删除段落左侧空格</button>
                     <button class="action-button" onclick="handleAction('replaceFormFeeds')" title="${commandHoverTitle('将 pdftotext 分页符替换为页码注释/标题，并可清除页脚页码行', 'ai-proofread.replaceFormFeeds')}">替换分页符</button>
                     ${sep}
                     <button class="action-button" onclick="handleAction('halfToFullPunctuation')" title="${commandHoverTitle('半角 ,;:!?() 转为 ，；：！？（）', 'ai-proofread.halfToFullPunctuation')}">半角标点转全角</button>

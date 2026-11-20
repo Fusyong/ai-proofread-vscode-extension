@@ -789,6 +789,16 @@ export async function activate(context: vscode.ExtensionContext) {
             await utilityHandler.handleDeleteExcessBlankLinesCommand(editor);
         }),
 
+        // 注册删除段落左侧空格命令
+        vscode.commands.registerCommand('ai-proofread.deleteParagraphLeadingSpaces', async () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showInformationMessage('No active editor!');
+                return;
+            }
+            await utilityHandler.handleDeleteParagraphLeadingSpacesCommand(editor);
+        }),
+
         // 注册替换分页符命令
         vscode.commands.registerCommand('ai-proofread.replaceFormFeeds', async () => {
             const editor = vscode.window.activeTextEditor;
