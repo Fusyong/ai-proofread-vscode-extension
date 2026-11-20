@@ -17,6 +17,8 @@ dist/sql-wasm.[0-9a-f]*.js
 **/*.ts
 test/**
 scripts/**
+# live 实测配置/样段/报告（双保险，scripts/** 已排除）
+scripts/live/**
 *.code-workspace
 *.psd
 *.vsix

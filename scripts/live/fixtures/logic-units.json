@@ -1,0 +1,14 @@
+[
+    {
+        "target":  "Definition 1.5.4 Let X be a set. Given n ∈ N, we call a function σ : [n] → X a finite sequence from X of length n. We denote the set of all finite sequences from X of length n by Xⁿ. We use λ to denote the unique sequence of length 0, so X⁰ = {λ}. Finally, given a finite sequence σ from X, we use the notation |σ| to denote the length of σ."
+    },
+    {
+        "target":  "Definition 1.5.6 If σ, τ ∈ X∗, we denote the concatenation of σ and τ by στ."
+    },
+    {
+        "target":  "Notation 1.5.8 Given an equivalence relation ∼ on a set A, and an a ∈ A, we typically write [a] for the equivalence class of a, that is, [a] = {b ∈ A : a ∼ b}."
+    },
+    {
+        "target":  "Definition 1.5.9 Given a set A, we let P(A) be the set of all subsets of A, and we call P(A) the power set of A. For example, we have P({1, 2}) = {∅, {1}, {2}, {1, 2}} and P(∅) = {∅}. A simple combinatorial argument shows that if |A| = n, then |P(A)| = 2ⁿ."
+    }
+]

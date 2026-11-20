@@ -49,9 +49,14 @@ import {
     confirmProofreadInputIfNeeded,
     getProofreadInputConfirmSettings,
     getRepetitionModeDisplayName,
-    SINGLE_TARGET_OVERFLOW_CHARS
+    SINGLE_TARGET_OVERFLOW_CHARS,
+    type ProofreadConfirmResult
 } from '../proofreadInputConfirm';
 import { resolveProofreadModel } from '../modelRoutes/modelRouteResolver';
+import {
+    findIdenticalSharedReference,
+    isAliyunExplicitCacheEligible
+} from '../proofreadMessages';
 import {
     addStats,
     countRequestableItems,
@@ -156,9 +161,10 @@ export class ProofreadCommandHandler {
             targetSourceLabel: run.targetSourceLabel
         });
 
-        if (!confirmResult) {
+        if (!confirmResult.confirmed) {
             return; // 用户取消操作，不进行备份
         }
+        const useAliyunExplicitCache = confirmResult.useAliyunExplicitCache;
 
         // 用户已确认参数，现在检查并备份输出文件（统一逻辑）
         const shouldContinue = await this.checkAndBackupOutputFile(
@@ -197,6 +203,7 @@ export class ProofreadCommandHandler {
         logMessage += `Model: ${platform}, ${model}, T. ${temperature}\n`;
         logMessage += `RPM: ${rpm}\n`;
         logMessage += `MaxConcurrent: ${maxConcurrent}\n`;
+        logMessage += `AliyunExplicitCache: ${useAliyunExplicitCache ? 'on' : 'off'}\n`;
         logMessage += `${'='.repeat(50)}\n`;
         fs.appendFileSync(logFilePath, logMessage, 'utf8');
 
@@ -219,6 +226,7 @@ export class ProofreadCommandHandler {
                     temperature,
                     sourceTextCharacteristics,
                     inputParagraphs: run.inputParagraphs,
+                    useAliyunExplicitCache,
                     onProgress: (info: string) => {
                         // 将进度信息写入日志
                         fs.appendFileSync(logFilePath, info + '\n', 'utf8');
@@ -957,7 +965,7 @@ export class ProofreadCommandHandler {
                 additionalCharsForThreshold: memoryStats.chars,
                 confirmButtonLabel: '确认开始'
             });
-            if (!confirmed) {
+            if (!confirmed.confirmed) {
                 return;
             }
         }
@@ -1093,7 +1101,7 @@ export class ProofreadCommandHandler {
         round?: number;
         outputFilePath?: string;
         targetSourceLabel?: string;
-    }): Promise<boolean> {
+    }): Promise<ProofreadConfirmResult> {
         const {
             jsonFilePath,
             jsonContent,
@@ -1122,7 +1130,8 @@ export class ProofreadCommandHandler {
         const repetitionMode = config.get<string>('proofread.promptRepetition', 'none') || 'none';
 
         const contentStats = summarizeJsonBatchContentStats(jsonContent);
-        const promptOnce = statsFromText(getSystemPrompt(context, sourceTextCharacteristics));
+        const systemPrompt = getSystemPrompt(context, sourceTextCharacteristics);
+        const promptOnce = statsFromText(systemPrompt);
         const requestCount = countRequestableItems(jsonContent);
         const promptBatch = scaleStats(promptOnce, requestCount);
         const estimatedInputTotal = addStats(contentStats.total, promptBatch);
@@ -1140,6 +1149,28 @@ export class ProofreadCommandHandler {
                 ? confirmSettings.byField.target
                 : SINGLE_TARGET_OVERFLOW_CHARS;
         const outputType = getOutputType(context);
+
+        const requestableIndices: number[] = [];
+        for (let i = 0; i < jsonContent.length; i++) {
+            const item = jsonContent[i];
+            const target =
+                item && typeof item === 'object' && typeof (item as { target?: unknown }).target === 'string'
+                    ? String((item as { target: string }).target)
+                    : '';
+            if (target.trim() !== '') {
+                requestableIndices.push(i);
+            }
+        }
+        const sharedReference = findIdenticalSharedReference(
+            jsonContent as Array<{ reference?: unknown }>,
+            requestableIndices
+        );
+        const cacheEligibility = isAliyunExplicitCacheEligible({
+            platform,
+            model,
+            systemPrompt,
+            sharedReference,
+        });
 
         const headerLines = [`📁 源 JSON: ${jsonFilePath}`];
         if (round != null) {
@@ -1184,7 +1215,14 @@ export class ProofreadCommandHandler {
             promptOnce,
             promptScaled: promptBatch,
             estimatedInputTotal,
-            confirmButtonLabel: '确认开始'
+            confirmButtonLabel: '确认开始',
+            aliyunExplicitCache: cacheEligibility.eligible
+                ? {
+                      eligible: true,
+                      referenceChars: cacheEligibility.referenceChars,
+                      prefixTokens: cacheEligibility.prefixTokens,
+                  }
+                : undefined
         });
     }
 

@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import Mdict from 'mdict-js';
 import { Logger } from '../utils';
 import type { ResolvedLocalDictConfigItem } from './dictConfig';
+import { isTooBroadPattern, wildcardToRegExp } from '../referencePrep/keyword/interpretKeywordQuery';
 
 export type LookupMode = 'exact' | 'prefix';
 
@@ -131,6 +132,105 @@ export class MdictClient {
             // 不在此处截断：词典释义往往是 HTML，后续会先清理 HTML 再按“净文本长度”截断
             definition: h.definition,
         }));
+    }
+
+    /**
+     * 词头通配或正则。无 * / ? 的通配按整词精确匹配。
+     * 每条模式最多返回 maxPerPattern 条。词头表只扫一遍。
+     */
+    public matchHeadwords(
+        dict: ResolvedLocalDictConfigItem,
+        patterns: string[],
+        matchMode: 'wildcard' | 'regex',
+        maxPerPattern: number
+    ): Array<{ pattern: string; matchedKey: string; definition: string }> {
+        const mdict = this.getOrCreateDict(dict.mdxPathResolved);
+        const cap = Math.max(1, maxPerPattern);
+        const out: Array<{ pattern: string; matchedKey: string; definition: string }> = [];
+        const pendingScan: Array<{ pattern: string; re: RegExp }> = [];
+
+        for (const pattern of patterns) {
+            if (isTooBroadPattern(pattern)) continue;
+            if (matchMode === 'wildcard' && !/[*?]/.test(pattern)) {
+                for (const hit of this.lookupExactMany(mdict, pattern).slice(0, cap)) {
+                    out.push({ pattern, matchedKey: hit.matchedKey, definition: hit.definition });
+                }
+                continue;
+            }
+            const prefixOnly = matchMode === 'wildcard' && /^[^*?]+\*$/.test(pattern);
+            if (prefixOnly) {
+                const stem = pattern.slice(0, -1);
+                try {
+                    const list = mdict.prefix(stem);
+                    if (Array.isArray(list)) {
+                        const keys: string[] = [];
+                        for (const item of list) {
+                            const key =
+                                typeof item?.keyText === 'string'
+                                    ? item.keyText
+                                    : typeof item?.key === 'string'
+                                      ? item.key
+                                      : '';
+                            if (key && wildcardToRegExp(pattern).test(key)) keys.push(key);
+                            if (keys.length >= cap) break;
+                        }
+                        for (const key of keys) {
+                            const def = this.definitionForKey(mdict, key);
+                            if (def) out.push({ pattern, matchedKey: key, definition: def });
+                        }
+                        continue;
+                    }
+                } catch (e) {
+                    this.logger.warn(`[MdictClient] prefix 通配失败: ${String(e)}`);
+                }
+            }
+            const re = matchMode === 'regex' ? new RegExp(pattern, 'i') : wildcardToRegExp(pattern);
+            pendingScan.push({ pattern, re });
+        }
+
+        if (pendingScan.length === 0) return out;
+
+        const heads = this.listHeadwords(mdict);
+        if (heads.length === 0) {
+            this.logger.warn(`[MdictClient] ${dict.name} 词头表为空，无法做通配或正则。`);
+            return out;
+        }
+        const found = new Map<string, string[]>();
+        for (const item of pendingScan) found.set(item.pattern, []);
+        for (const key of heads) {
+            let allFull = true;
+            for (const item of pendingScan) {
+                const bucket = found.get(item.pattern)!;
+                if (bucket.length >= cap) continue;
+                allFull = false;
+                if (item.re.test(key)) bucket.push(key);
+            }
+            if (allFull) break;
+        }
+        for (const item of pendingScan) {
+            for (const key of found.get(item.pattern) ?? []) {
+                const def = this.definitionForKey(mdict, key);
+                if (def) out.push({ pattern: item.pattern, matchedKey: key, definition: def });
+            }
+        }
+        return out;
+    }
+
+    private listHeadwords(mdict: any): string[] {
+        const keyList = Array.isArray(mdict?.keyList) ? mdict.keyList : Array.isArray(mdict?.keys) ? mdict.keys : [];
+        const out: string[] = [];
+        for (const k of keyList) {
+            const keyText = typeof k?.keyText === 'string' ? k.keyText : typeof k === 'string' ? k : '';
+            if (keyText) out.push(keyText);
+        }
+        return out;
+    }
+
+    private definitionForKey(mdict: any, keyText: string): string {
+        const many = this.lookupExactMany(mdict, keyText);
+        if (many.length > 0) return many.map((h) => h.definition).filter(Boolean).join('\n\n');
+        const one = this.lookupExact(mdict, keyText);
+        return one?.definition ?? '';
     }
 
     private getOrCreateDict(mdxPathResolved: string): any {

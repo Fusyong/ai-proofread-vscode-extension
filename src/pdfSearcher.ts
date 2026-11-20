@@ -32,8 +32,8 @@ export async function searchTextInPDF(pdfPath: string, text: string): Promise<vo
  * 在PDF中搜索选中的文本
  * @param editor 当前编辑器实例
  */
-export async function searchSelectionInPDF(editor: vscode.TextEditor): Promise<void> {
-    const selection = editor.document.getText(editor.selection);
+export async function searchSelectionInPDF(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
+    const selection = (queryOverride && queryOverride.trim()) || editor.document.getText(editor.selection);
     if (!selection) {
         vscode.window.showInformationMessage('请先选择要搜索的文本');
         return;

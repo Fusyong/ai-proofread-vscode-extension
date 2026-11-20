@@ -401,38 +401,38 @@ export class UtilityCommandHandler {
     /**
      * 处理在PDF中搜索选中文本命令
      */
-    public async handleSearchSelectionInPDFCommand(editor: vscode.TextEditor): Promise<void> {
+    public async handleSearchSelectionInPDFCommand(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
         if (!editor) {
             vscode.window.showInformationMessage('请先打开PDF对应的Markdown文件并选择要搜索的文本');
             return;
         }
 
         try {
-            await searchSelectionInPDF(editor);
+            await searchSelectionInPDF(editor, queryOverride);
         } catch (error) {
             ErrorUtils.showError(error, '搜索PDF时出错：');
         }
     }
 
-    public async handleSearchSelectionInShidiangujiCommand(editor: vscode.TextEditor): Promise<void> {
+    public async handleSearchSelectionInShidiangujiCommand(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
         if (!editor) {
             vscode.window.showInformationMessage('请先打开文件并选择要搜索的文本');
             return;
         }
         try {
-            await searchSelectionInShidianguji(editor);
+            await searchSelectionInShidianguji(editor, queryOverride);
         } catch (error) {
             ErrorUtils.showError(error, '打开识典古籍搜索时出错：');
         }
     }
 
-    public async handleSearchSelectionInAncientbooksCommand(editor: vscode.TextEditor): Promise<void> {
+    public async handleSearchSelectionInAncientbooksCommand(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
         if (!editor) {
             vscode.window.showInformationMessage('请先打开文件并选择要搜索的文本');
             return;
         }
         try {
-            await searchSelectionInAncientbooks(editor);
+            await searchSelectionInAncientbooks(editor, queryOverride);
         } catch (error) {
             ErrorUtils.showError(error, '打开中华经典古籍库搜索时出错：');
         }

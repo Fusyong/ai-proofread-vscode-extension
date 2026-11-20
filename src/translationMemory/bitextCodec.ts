@@ -43,6 +43,32 @@ export function extractTermContents(text: string): string[] {
     return out;
 }
 
+/**
+ * 是否值得写入术语库。过滤 CAT 常见噪声：
+ * - 同形且极短（X→X、N→N、λ→λ）
+ * - 同形且纯标点/符号/数字（∅→∅、2→2）
+ * 有实质译差或较长专名同形保留。
+ */
+export function isUsefulTermPair(source: string, target: string): boolean {
+    const s = String(source ?? '').trim();
+    const t = String(target ?? '').trim();
+    if (!s || !t) {
+        return false;
+    }
+    if (s !== t) {
+        return true;
+    }
+    const cps = [...s];
+    if (cps.length <= 2) {
+        return false;
+    }
+    // 同形且不含字母/汉字：多为公式符号串，无术语约束价值
+    if (!/[\p{L}\p{Script=Han}]/u.test(s)) {
+        return false;
+    }
+    return true;
+}
+
 /** 归一化：统一 EOL 为 \n，不压缩段内空白 */
 export function normalizeForSourceCompare(text: string): string {
     return String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -114,10 +140,19 @@ export function parseTranslateProcessOutput(raw: string, inputUnit?: string): Pa
     }
     const n = Math.min(sourceTerms.length, targetTerms.length);
     const terms: TermPair[] = [];
+    let skippedNoise = 0;
     for (let i = 0; i < n; i++) {
-        if (sourceTerms[i] && targetTerms[i]) {
-            terms.push({ source: sourceTerms[i], target: targetTerms[i] });
+        if (!sourceTerms[i] || !targetTerms[i]) {
+            continue;
         }
+        if (!isUsefulTermPair(sourceTerms[i], targetTerms[i])) {
+            skippedNoise++;
+            continue;
+        }
+        terms.push({ source: sourceTerms[i], target: targetTerms[i] });
+    }
+    if (skippedNoise > 0) {
+        warnings.push(`已跳过 ${skippedNoise} 条无信息量术语对（同形短符号等）`);
     }
 
     const sourcePlain = stripTermTags(s);

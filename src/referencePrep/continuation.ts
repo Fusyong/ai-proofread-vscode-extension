@@ -49,7 +49,7 @@ export function loadSessionsAtAnchor(anchorPath: string): ReferencePrepSessionEn
 }
 
 export function loadRecentSessions(context: vscode.ExtensionContext): ReferencePrepSessionEntry[] {
-    const raw = context.workspaceState.get<ReferencePrepSessionEntry[]>(KEY_RECENT_SESSIONS, []);
+    const raw = context.workspaceState.get<ReferencePrepSessionEntry[]>(KEY_RECENT_SESSIONS, []) ?? [];
     return raw.filter((e) => {
         if (!e.anchorPath || !fs.existsSync(getReferencePrepProcessPath(e.anchorPath))) return false;
         if (e.recordId) {

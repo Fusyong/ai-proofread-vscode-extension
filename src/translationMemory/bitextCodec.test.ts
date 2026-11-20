@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTranslateDelivery, normalizeForSourceCompare, parseTranslateProcessOutput } from './bitextCodec';
+import {
+    cleanTranslateDelivery,
+    isUsefulTermPair,
+    normalizeForSourceCompare,
+    parseTranslateProcessOutput,
+} from './bitextCodec';
 
 describe('bitextCodec', () => {
     it('parses s/t and term pairs', () => {
@@ -32,5 +37,25 @@ describe('bitextCodec', () => {
 
     it('normalizeForSourceCompare unifies EOL', () => {
         expect(normalizeForSourceCompare('a\r\nb')).toBe('a\nb');
+    });
+
+    it('isUsefulTermPair drops identical short symbol noise', () => {
+        expect(isUsefulTermPair('X', 'X')).toBe(false);
+        expect(isUsefulTermPair('N', 'N')).toBe(false);
+        expect(isUsefulTermPair('λ', 'λ')).toBe(false);
+        expect(isUsefulTermPair('∅', '∅')).toBe(false);
+        expect(isUsefulTermPair('power set', '幂集')).toBe(true);
+        expect(isUsefulTermPair('Alice', '爱丽丝')).toBe(true);
+        expect(isUsefulTermPair('UNESCO', 'UNESCO')).toBe(true);
+    });
+
+    it('parse skips identical short term noise', () => {
+        const raw = `<bitext>
+<s><term>X</term> is a set; <term>power set</term> of A.</s>
+<t><term>X</term> 是一个集合；A 的 <term>幂集</term>。</t>
+</bitext>`;
+        const p = parseTranslateProcessOutput(raw);
+        expect(p.terms).toEqual([{ source: 'power set', target: '幂集' }]);
+        expect(p.warnings.some((w) => w.includes('无信息量'))).toBe(true);
     });
 });

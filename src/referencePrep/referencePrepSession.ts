@@ -35,13 +35,13 @@ export const REFERENCE_SOURCE_OPTIONS: Array<{
     id: ReferenceSourceId;
     label: string;
     description: string;
-    /** Web 尚未落地时在 UI 中灰显 */
+    /** 网页未配置 Key 时在界面中不可用 */
     stub?: boolean;
 }> = [
-    { id: 'dict', label: '本地词典', description: 'MDict 本地词典查词' },
-    { id: 'grep_md', label: '参考资料 grep', description: '在 references 目录 md/txt 中字面检索' },
-    { id: 'bm25', label: '参考资料 BM25', description: '需先建立参考资料索引；jieba 分词关键词检索' },
-    { id: 'vector', label: '参考资料轻量向量', description: '字符 n-gram 相似度；懒构建向量索引' },
+    { id: 'dict', label: '词典', description: '本地 MDX，只匹配词头' },
+    { id: 'grep_md', label: '资料库 grep', description: '逐行逐字，可切换正则' },
+    { id: 'bm25', label: '资料库 BM25', description: '逐行按词，空格不参与；需先建立参考资料索引' },
+    { id: 'vector', label: '资料库二字重合', description: '整段按相邻两字的重合；来源 id 仍是 vector' },
     {
         id: 'wikipedia',
         label: '维基百科（API）',

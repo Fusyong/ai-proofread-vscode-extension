@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const showInformationMessage = vi.fn(async () => undefined as string | undefined);
+
 vi.mock('vscode', () => ({
     workspace: {
         getConfiguration: () => ({
@@ -7,16 +9,20 @@ vi.mock('vscode', () => ({
         })
     },
     window: {
-        showInformationMessage: async () => undefined
+        showInformationMessage: (...args: unknown[]) => showInformationMessage(...args)
     }
 }));
 
 import {
     buildBatchCriticalRiskLines,
+    CONFIRM_START_WITH_EXPLICIT_CACHE,
+    CONFIRM_START_WITHOUT_EXPLICIT_CACHE,
     evaluateProofreadInputConfirm,
     formatConfirmTriggerReasons,
+    showProofreadInputConfirmDialog,
     SINGLE_REQUEST_OVERFLOW_CHARS,
     SINGLE_TARGET_OVERFLOW_CHARS,
+    type ProofreadInputConfirmDialogParams,
     type ProofreadInputConfirmSettings
 } from './proofreadInputConfirm';
 import {
@@ -24,6 +30,28 @@ import {
     findMaxJsonBatchItemStats,
     summarizeProofreadFieldStats
 } from './tokenEstimate';
+
+function baseDialogParams(
+    overrides: Partial<ProofreadInputConfirmDialogParams> = {}
+): ProofreadInputConfirmDialogParams {
+    const contentStats = summarizeProofreadFieldStats('甲', '乙', '');
+    return {
+        title: '确认',
+        headerLines: [],
+        promptName: '系统默认',
+        repetitionMode: 'none',
+        platform: 'aliyun',
+        model: 'qwen3.7-flash',
+        temperature: 1,
+        contentStats,
+        promptOnce: { chars: 10, tokens: 10 },
+        promptScaled: { chars: 10, tokens: 10 },
+        estimatedInputTotal: contentStats.total,
+        triggerReasons: [{ kind: 'always' }],
+        confirmButtonLabel: '确认开始',
+        ...overrides
+    };
+}
 
 const baseSettings = (
     overrides: Partial<ProofreadInputConfirmSettings> = {}
@@ -220,5 +248,44 @@ describe('estimateSingleRequestInputChars', () => {
         expect(estimateSingleRequestInputChars(100, 40, 50, 'none')).toBe(150);
         expect(estimateSingleRequestInputChars(100, 40, 50, 'target')).toBe(190);
         expect(estimateSingleRequestInputChars(100, 40, 50, 'all')).toBe(250);
+    });
+});
+
+describe('showProofreadInputConfirmDialog aliyun explicit cache', () => {
+    it('offers dual start buttons when eligible and maps the choice', async () => {
+        showInformationMessage.mockResolvedValueOnce(CONFIRM_START_WITH_EXPLICIT_CACHE);
+        const withCache = await showProofreadInputConfirmDialog(
+            baseDialogParams({
+                aliyunExplicitCache: {
+                    eligible: true,
+                    referenceChars: 2000,
+                    prefixTokens: 2500
+                }
+            })
+        );
+        expect(withCache).toEqual({ confirmed: true, useAliyunExplicitCache: true });
+        expect(showInformationMessage.mock.calls[0]?.slice(2)).toEqual([
+            CONFIRM_START_WITH_EXPLICIT_CACHE,
+            CONFIRM_START_WITHOUT_EXPLICIT_CACHE
+        ]);
+
+        showInformationMessage.mockResolvedValueOnce(CONFIRM_START_WITHOUT_EXPLICIT_CACHE);
+        const withoutCache = await showProofreadInputConfirmDialog(
+            baseDialogParams({
+                aliyunExplicitCache: {
+                    eligible: true,
+                    referenceChars: 2000,
+                    prefixTokens: 2500
+                }
+            })
+        );
+        expect(withoutCache).toEqual({ confirmed: true, useAliyunExplicitCache: false });
+    });
+
+    it('keeps a single confirm button when not eligible', async () => {
+        showInformationMessage.mockResolvedValueOnce('确认开始');
+        const result = await showProofreadInputConfirmDialog(baseDialogParams());
+        expect(result).toEqual({ confirmed: true, useAliyunExplicitCache: false });
+        expect(showInformationMessage.mock.calls.at(-1)?.slice(2)).toEqual(['确认开始']);
     });
 });

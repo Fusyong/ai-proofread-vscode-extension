@@ -16,6 +16,7 @@ import {
     type ApiClient,
     type ProcessStats,
 } from '../proofreader';
+import { formatReferenceBlock } from '../proofreadMessages';
 import { cleanTranslateDelivery, parseTranslateProcessOutput } from './bitextCodec';
 import { buildTranslationMemoryXml, mergeTranslationMemoryFromParsed } from './service';
 import { readJsonStringArray } from './translateRoundLayout';
@@ -189,7 +190,7 @@ export async function processTranslateJsonSequential(
         }
 
         const tmXml = buildTranslationMemoryXml(anchor, targetText);
-        let preText = referenceText ? `<reference>\n${referenceText}\n</reference>` : '';
+        let preText = formatReferenceBlock(referenceText);
         if (contextText.trim() && contextText.trim() !== targetText.trim()) {
             preText += `\n<context>\n${contextText}\n</context>`;
         }

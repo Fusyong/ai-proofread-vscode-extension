@@ -111,6 +111,9 @@ export function normalizeTmExample(partial: Partial<TmExample> & Pick<TmExample,
 
 export function formatTermLine(t: TmTerm): string {
     const bits = [`${t.source} → ${t.target}`, `w=${t.weight}`, t.category];
+    if (t.status === 'candidate') {
+        bits.push('status=candidate');
+    }
     if (t.aliases.length) {
         bits.push(`aliases=${t.aliases.join('|')}`);
     }

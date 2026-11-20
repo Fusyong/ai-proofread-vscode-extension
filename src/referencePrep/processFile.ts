@@ -110,6 +110,7 @@ export function loadOrCreateProcessFile(params: {
     /** 指定续跑某条记录（优先于文本匹配） */
     recordId?: string;
     prepOrigin?: ReferencePrepOrigin;
+    queryMode?: import('./schema').SearchQueryMode;
     jsonItemIndex?: number;
 }): ReferencePrepProcessFileV020 {
     const doc = loadDocumentFile(params.anchorPath);
@@ -150,6 +151,7 @@ export function loadOrCreateProcessFile(params: {
                     enabledSources: params.enabledSources,
                     strength: params.strength,
                     prepOrigin: wantOrigin ?? existing.prepOrigin ?? inferPrepOrigin(existing, params.anchorPath),
+                    queryMode: params.queryMode ?? existing.queryMode,
                     jsonItemIndex:
                         params.jsonItemIndex ?? existing.jsonItemIndex,
                 },
@@ -169,6 +171,7 @@ export function loadOrCreateProcessFile(params: {
         rounds: [],
         corpus: [],
         prepOrigin: wantOrigin,
+        queryMode: params.queryMode,
         jsonItemIndex: params.jsonItemIndex,
     };
 }

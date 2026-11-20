@@ -8,10 +8,13 @@ import {
     buildCorpusSummary,
     buildNavigationHints,
     buildPriorPlansSummary,
+    buildEmptyCorpusFallbackPlan,
     buildReferencePrepMultiRoundAddendum,
     buildReferencePrepSystemPrompt,
     buildReferencePrepUserPrompt,
+    ensureWikipediaCoverageInPlan,
     parseReferencePrepPlan,
+    sanitizeGrepScopePathsAgainstCatalog,
     type ReferencePrepTargetKind,
 } from './referencePrepPrompt';
 import { generateReferencePrepPlanJson } from './referencePrepLlm';
@@ -62,7 +65,6 @@ import {
 } from './runControls';
 import { applySoftSelectToHits } from './retrieval/softSelect';
 import { filterDuplicatePlanQueries } from './planDedupe';
-import type { ReferencePrepIntent } from './schema';
 
 const ALL_INTENTS: ReferencePrepIntent[] = [
     'entity_name',
@@ -191,12 +193,14 @@ export async function runReferencePrepForTarget(
             userInput: params.target,
             recordId: params.recordId,
             prepOrigin: params.prepOrigin ?? (params.sourceJsonPath ? 'json_item' : 'selection'),
+            queryMode: params.targetKind === 'search_intent' ? 'intent' : 'passage',
             jsonItemIndex: params.jsonItemIndex,
         });
         // 始终与本次目标对齐（避免旧 targetPreview 残留）
         proc.targetPreview = params.target.slice(0, 200);
         proc.userInput = params.target;
         proc.prepOrigin = params.prepOrigin ?? proc.prepOrigin ?? (params.sourceJsonPath ? 'json_item' : 'selection');
+        proc.queryMode = params.targetKind === 'search_intent' ? 'intent' : 'passage';
         if (typeof params.jsonItemIndex === 'number') {
             proc.jsonItemIndex = params.jsonItemIndex;
         }
@@ -321,7 +325,42 @@ export async function runReferencePrepForTarget(
                 );
                 if (active.length >= 3 || strongEntity) {
                     plan = { ...plan, sufficient: true };
+                } else if (active.length === 0) {
+                    // 首轮空 corpus 却 sufficient/空 queries：确定性回退，避免无人干预时零命中退出
+                    plan = buildEmptyCorpusFallbackPlan({
+                        target: params.target,
+                        enabledSources: params.enabledSources,
+                        maxQueries: preset.maxQueriesPerRound,
+                    });
+                    appendProcessLog(
+                        params.anchorPath,
+                        `Round ${round + 1}: empty plan with empty corpus → fallback ${plan.queries.length} queries`
+                    );
                 }
+            }
+            const scopeFix = sanitizeGrepScopePathsAgainstCatalog({
+                plan,
+                catalogRelPaths: catalog?.files.map((f) => f.relPath) ?? [],
+            });
+            plan = scopeFix.plan;
+            if (scopeFix.cleared > 0) {
+                appendProcessLog(
+                    params.anchorPath,
+                    `Round ${round + 1}: cleared ${scopeFix.cleared} grep.scopePaths that excluded relevant catalog files`
+                );
+            }
+            const beforeWiki = plan.queries.some((q) => q.wikipedia);
+            plan = ensureWikipediaCoverageInPlan({
+                plan,
+                target: params.target,
+                enabledSources: params.enabledSources,
+                maxQueries: preset.maxQueriesPerRound,
+            });
+            if (!beforeWiki && plan.queries.some((q) => q.wikipedia)) {
+                appendProcessLog(
+                    params.anchorPath,
+                    `Round ${round + 1}: injected wikipedia block for enabled wikipedia channel`
+                );
             }
             emit?.({ type: 'plan', round, plan });
             emit?.({
@@ -438,7 +477,11 @@ export async function runReferencePrepForTarget(
                 round,
                 message: `精排 ${incoming.length} 条候选…`,
             });
-            const reranked = await runLlmRerank({ target: params.target, hits: incoming });
+            const reranked = await runLlmRerank({
+                target: params.target,
+                hits: incoming,
+                targetKind: params.targetKind,
+            });
             const intentByQuery = new Map<string, ReferencePrepIntent>(
                 plan.queries.map((q) => [q.queryId, q.intent])
             );

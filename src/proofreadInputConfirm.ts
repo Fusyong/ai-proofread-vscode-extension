@@ -245,7 +245,25 @@ export type ProofreadInputConfirmDialogParams = {
     triggerReasons: ConfirmTriggerReason[];
     confirmButtonLabel: string;
     footerNotes?: string[];
+    /**
+     * 百炼显式缓存（JSON 批量、共享 reference 全文相同且前缀够长时传入）。
+     * 具备资格时确认框提供「显式缓存 / 不用显式缓存」两个开始按钮。
+     */
+    aliyunExplicitCache?: {
+        eligible: boolean;
+        referenceChars: number;
+        prefixTokens: number;
+    };
 };
+
+export type ProofreadConfirmResult = {
+    confirmed: boolean;
+    /** 仅 confirmed 且用户点了「显式缓存」时为 true */
+    useAliyunExplicitCache: boolean;
+};
+
+export const CONFIRM_START_WITH_EXPLICIT_CACHE = '开始（显式缓存）';
+export const CONFIRM_START_WITHOUT_EXPLICIT_CACHE = '开始（不用显式缓存）';
 
 /** 构建确认置顶的关键风险行（选区与批量共用；提示词、target 超限、思考模式等） */
 export function buildCriticalRiskLines(params: {
@@ -329,12 +347,13 @@ export function buildCriticalRiskLines(params: {
 /** @deprecated 使用 buildCriticalRiskLines；保留别名以免外部引用断裂 */
 export const buildBatchCriticalRiskLines = buildCriticalRiskLines;
 
-/** 构建并弹出模态确认；返回是否继续 */
+/** 构建并弹出模态确认；返回是否继续及是否启用百炼显式缓存 */
 export async function showProofreadInputConfirmDialog(
     params: ProofreadInputConfirmDialogParams
-): Promise<boolean> {
+): Promise<ProofreadConfirmResult> {
     const repetitionModeName = getRepetitionModeDisplayName(params.repetitionMode);
     const reasonLines = formatConfirmTriggerReasons(params.triggerReasons);
+    const offerExplicitCache = params.aliyunExplicitCache?.eligible === true;
 
     const criticalLines = params.batch
         ? buildCriticalRiskLines({
@@ -407,6 +426,17 @@ export async function showProofreadInputConfirmDialog(
         formatCharTokenLine('预估输入合计', params.estimatedInputTotal)
     ];
 
+    const cacheLines =
+        offerExplicitCache && params.aliyunExplicitCache
+            ? [
+                  '💾 百炼显式缓存（本批待处理条目 reference 全文相同）:',
+                  `   • 共享 reference: ${params.aliyunExplicitCache.referenceChars.toLocaleString('zh-CN')} 字符`,
+                  `   • 系统提示+reference 粗估前缀: ${params.aliyunExplicitCache.prefixTokens.toLocaleString('zh-CN')} token`,
+                  '   • 创建约 125% 输入价，命中约 10%；块约 5 分钟，命中后续期',
+                  '   • 与隐式缓存互斥；将先跑第 1 条写缓存，再并发其余'
+              ]
+            : [];
+
     const defaultFooter = params.batch
         ? [
               'ℹ️ 其他说明:',
@@ -429,6 +459,8 @@ export async function showProofreadInputConfirmDialog(
         ...batchMetaLines,
         '',
         ...volumeLines,
+        cacheLines.length ? '' : undefined,
+        ...cacheLines,
         reasonLines.length ? '' : undefined,
         reasonLines.length ? '🚦 触发确认原因:' : undefined,
         ...reasonLines,
@@ -440,28 +472,47 @@ export async function showProofreadInputConfirmDialog(
         .filter((line): line is string => line !== undefined && line !== '')
         .join('\n');
 
+    if (offerExplicitCache) {
+        const result = await vscode.window.showInformationMessage(
+            confirmationMessage,
+            { modal: true },
+            CONFIRM_START_WITH_EXPLICIT_CACHE,
+            CONFIRM_START_WITHOUT_EXPLICIT_CACHE
+        );
+        if (result === CONFIRM_START_WITH_EXPLICIT_CACHE) {
+            return { confirmed: true, useAliyunExplicitCache: true };
+        }
+        if (result === CONFIRM_START_WITHOUT_EXPLICIT_CACHE) {
+            return { confirmed: true, useAliyunExplicitCache: false };
+        }
+        return { confirmed: false, useAliyunExplicitCache: false };
+    }
+
     const result = await vscode.window.showInformationMessage(
         confirmationMessage,
         { modal: true },
         params.confirmButtonLabel
     );
-    return result === params.confirmButtonLabel;
+    return {
+        confirmed: result === params.confirmButtonLabel,
+        useAliyunExplicitCache: false
+    };
 }
 
-/** 低于阈值时跳过弹窗并返回 true；需要确认时弹窗并返回用户选择 */
+/** 低于阈值时跳过弹窗并视为确认；需要确认时弹窗并返回用户选择 */
 export async function confirmProofreadInputIfNeeded(
     params: Omit<ProofreadInputConfirmDialogParams, 'triggerReasons'> & {
         settings?: ProofreadInputConfirmSettings;
         /** 计入合计阈值、但不计入 contentStats.total 的额外字符（如编辑记忆） */
         additionalCharsForThreshold?: number;
     }
-): Promise<boolean> {
+): Promise<ProofreadConfirmResult> {
     const settings = params.settings ?? getProofreadInputConfirmSettings();
     const evaluation = evaluateProofreadInputConfirm(params.contentStats, settings, {
         additionalChars: params.additionalCharsForThreshold
     });
     if (!evaluation.shouldConfirm) {
-        return true;
+        return { confirmed: true, useAliyunExplicitCache: false };
     }
     return showProofreadInputConfirmDialog({
         ...params,

@@ -119,8 +119,8 @@ export class CitationCommandHandler {
     /**
      * 在当前窗口打开「在文件中查找」，搜索选中文本，并尽量将范围限定在参考资料根目录（ai-proofread.citation.referencesPath）。
      */
-    async handleSearchSelectionInReferencesCommand(editor: vscode.TextEditor): Promise<void> {
-        const raw = editor.document.getText(editor.selection);
+    async handleSearchSelectionInReferencesCommand(editor: vscode.TextEditor, queryOverride?: string): Promise<void> {
+        const raw = (queryOverride && queryOverride.trim()) || editor.document.getText(editor.selection);
         await findQueryInReferences(this.context, raw);
     }
 

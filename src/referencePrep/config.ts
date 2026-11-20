@@ -111,9 +111,10 @@ export function getDictPrepConfigKeys() {
 export function getScopeConfig(): ScopeConfig {
     const config = cfg();
     return {
-        dictCountThreshold: config.get<number>('referencePrep.scope.dictCountThreshold', 8),
-        fileCountThreshold: config.get<number>('referencePrep.scope.fileCountThreshold', 100),
-        dirDepthThreshold: config.get<number>('referencePrep.scope.dirDepthThreshold', 4),
+        // 小词库/少文件也常需按主题收窄（异域书稿勿扫唐诗目录）
+        dictCountThreshold: config.get<number>('referencePrep.scope.dictCountThreshold', 4),
+        fileCountThreshold: config.get<number>('referencePrep.scope.fileCountThreshold', 8),
+        dirDepthThreshold: config.get<number>('referencePrep.scope.dirDepthThreshold', 3),
         headingCountThreshold: config.get<number>('referencePrep.scope.headingCountThreshold', 40),
         tocCharsThreshold: config.get<number>('referencePrep.scope.tocCharsThreshold', 8000),
         fallbackWidenMinHits: config.get<number>('referencePrep.scope.fallbackWidenMinHits', 2),

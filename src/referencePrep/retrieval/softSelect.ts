@@ -58,21 +58,64 @@ export function applySoftSelectToHits(
 
         let selected = 0;
         let chars = 0;
-        for (const h of ranked) {
-            const score = effectiveScore(h, intentByQuery);
-            if (score < controls.minSelectScore) continue;
+        const mark = (h: CorpusHit): boolean => {
             const blockLen = (h.referenceBlock || h.snippet || '').length;
-            if (selected >= controls.maxSelectedPerQuery) continue;
-            if (selected > 0 && chars + blockLen > controls.maxSelectedCharsPerQuery) continue;
+            if (selected >= controls.maxSelectedPerQuery) return false;
+            if (selected > 0 && chars + blockLen > controls.maxSelectedCharsPerQuery) return false;
             h.suggestedForExport = true;
             selected++;
             chars += blockLen;
+            return true;
+        };
+        for (const h of ranked) {
+            const score = effectiveScore(h, intentByQuery);
+            if (score < controls.minSelectScore) continue;
+            mark(h);
         }
+
+        // 通道保底：dict / wikipedia 若有合格命中但未被勾选，挤占最低分本地命中
+        ensureSourceFloor(ranked, intentByQuery, controls, ['dict', 'wikipedia'], mark);
     }
     return hits;
 }
 
-/** 按 query 截断候选池（L2），保留高分 */
+const FLOOR_SCORE_RELAX = 0.85;
+
+function ensureSourceFloor(
+    ranked: CorpusHit[],
+    intentByQuery: Map<string, ReferencePrepIntent>,
+    controls: Pick<
+        ReferencePrepRunControls,
+        'minSelectScore' | 'maxSelectedPerQuery' | 'maxSelectedCharsPerQuery'
+    >,
+    floorSources: Array<CorpusHit['source']>,
+    mark: (h: CorpusHit) => boolean
+): void {
+    const minFloor = controls.minSelectScore * FLOOR_SCORE_RELAX;
+    for (const source of floorSources) {
+        if (ranked.some((h) => h.suggestedForExport && h.source === source)) continue;
+        const best = ranked.find(
+            (h) =>
+                !h.suggestedForExport &&
+                h.source === source &&
+                effectiveScore(h, intentByQuery) >= minFloor
+        );
+        if (!best) continue;
+        if (mark(best)) continue;
+        // 已满额：用本通道替换已选中的最低分非保底通道
+        const selected = ranked.filter((h) => h.suggestedForExport);
+        const victim = [...selected]
+            .filter((h) => !floorSources.includes(h.source))
+            .sort(
+                (a, b) => effectiveScore(a, intentByQuery) - effectiveScore(b, intentByQuery)
+            )[0];
+        if (!victim) continue;
+        victim.suggestedForExport = false;
+        best.suggestedForExport = true;
+    }
+}
+
+/** 按 query 截断候选池（L2）：先各通道保留最高分 1 条，再按总分填满，避免 web 等高分通道挤掉 dict/文献 */
 export function capCandidateHitsPerQuery(
     hits: CorpusHit[],
     maxPerQuery: number
@@ -84,13 +127,36 @@ export function capCandidateHitsPerQuery(
         list.push(h);
         byQuery.set(h.queryId, list);
     }
+    const scoreOf = (h: CorpusHit) => h.finalScore ?? h.aggregatedValue;
     const out: CorpusHit[] = [];
     for (const list of byQuery.values()) {
-        const ranked = [...list].sort(
-            (a, b) =>
-                (b.finalScore ?? b.aggregatedValue) - (a.finalScore ?? a.aggregatedValue)
-        );
-        out.push(...ranked.slice(0, maxPerQuery));
+        const bySource = new Map<CorpusHit['source'], CorpusHit[]>();
+        for (const h of list) {
+            const arr = bySource.get(h.source) ?? [];
+            arr.push(h);
+            bySource.set(h.source, arr);
+        }
+        for (const arr of bySource.values()) {
+            arr.sort((a, b) => scoreOf(b) - scoreOf(a));
+        }
+        const picked: CorpusHit[] = [];
+        const used = new Set<string>();
+        for (const arr of bySource.values()) {
+            if (picked.length >= maxPerQuery) break;
+            const top = arr[0];
+            if (!top || used.has(top.hitId)) continue;
+            picked.push(top);
+            used.add(top.hitId);
+        }
+        const rest = list
+            .filter((h) => !used.has(h.hitId))
+            .sort((a, b) => scoreOf(b) - scoreOf(a));
+        for (const h of rest) {
+            if (picked.length >= maxPerQuery) break;
+            picked.push(h);
+            used.add(h.hitId);
+        }
+        out.push(...picked);
     }
     return out;
 }
