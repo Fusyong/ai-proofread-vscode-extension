@@ -236,6 +236,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 { label: '按长度切分，以标题范围为上下文', value: 'titleContext' },
                 { label: '按长度切分，按长度扩展前后文为上下文', value: 'paragraphContext' },
                 { label: '按段落切分（翻译用，一项一单元）', value: 'paragraph' },
+                { label: '按分页符切分', description: '在 \\f 处切开', value: 'formFeed' },
             ], {
                 placeHolder: '请选择切分模式',
                 canPickMany: false
@@ -246,7 +247,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             await fileSplitHandler.handleFileSplitCommand(
-                mode.value as 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph',
+                mode.value as 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph' | 'formFeed',
                 editor,
                 editor.document,
                 context
@@ -305,6 +306,15 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             await fileSplitHandler.handleFileSplitCommand('paragraph', editor, editor.document, context);
+        }),
+
+        vscode.commands.registerCommand('ai-proofread.splitFileByFormFeed', async () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showInformationMessage('No active editor!');
+                return;
+            }
+            await fileSplitHandler.handleFileSplitCommand('formFeed', editor, editor.document, context);
         }),
 
         vscode.commands.registerCommand('ai-proofread.translateSelectionWithMemory', async () => {

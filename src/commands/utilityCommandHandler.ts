@@ -862,14 +862,14 @@ export class UtilityCommandHandler {
         const modePick = await vscode.window.showQuickPick(
             [
                 {
+                    label: '标题（带页码，默认）',
+                    description: '前后加空行，如 ## page 1（便于按页切分）；文末没有后文的最后一个分页符直接删除',
+                    value: 'heading' as FormFeedReplaceMode,
+                },
+                {
                     label: '注释（带页码）',
                     description: '前后加空行，如 <!--  page 1 -->',
                     value: 'comment' as FormFeedReplaceMode,
-                },
-                {
-                    label: '标题（带页码）',
-                    description: '前后加空行，如 ## page 1（便于按页切分）',
-                    value: 'heading' as FormFeedReplaceMode,
                 },
                 {
                     label: '自定义模板',

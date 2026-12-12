@@ -122,6 +122,11 @@
         "category": "%category%"
       },
       {
+        "command": "ai-proofread.splitFileByFormFeed",
+        "title": "%cmd.splitFileByFormFeed.title%",
+        "category": "%category%"
+      },
+      {
         "command": "ai-proofread.translateSelectionWithMemory",
         "title": "%cmd.translateSelectionWithMemory.title%",
         "category": "%category%"

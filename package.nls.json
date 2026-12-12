@@ -33,6 +33,7 @@
   "cmd.splitFileWithTitleContext.title": "Split File by Length, with Title Range as Context",
   "cmd.splitFileWithParagraphContext.title": "Split File by Length, with Adjacent Context by Min Length",
   "cmd.splitFileByParagraph.title": "Split File by Paragraph (Translation Units)",
+  "cmd.splitFileByFormFeed.title": "Split File by Form Feed",
   "cmd.translateSelectionWithMemory.title": "Convert Selection with Memory (Experimental, Legacy Id)",
   "cmd.translateJsonFile.title": "Process JSON Serially (Experimental, Convert Memory)",
   "cmd.cleanTranslationProcessOutput.title": "Clean Convert Process Output",

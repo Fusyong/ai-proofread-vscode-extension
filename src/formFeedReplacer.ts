@@ -5,6 +5,9 @@
  * 上一页正文 → 页脚页码行（如大量空格 + `12`）→ `\f` → 下一页正文。
  * 文件末尾也常残留「末页页码 + `\f`」。可选用 `removePrecedingPageNumber`
  * 在替换时一并清掉紧挨在 `\f` 前的纯页码行。
+ *
+ * 标题模式（`## page n`）下，若最后一个分页符后面只剩空白，则直接删除，
+ * 不再插入一条没有后文的标题。
  */
 
 export type FormFeedReplaceMode = 'comment' | 'heading' | 'custom';
@@ -30,7 +33,7 @@ export interface FormFeedReplaceOptions {
 }
 
 export const DEFAULT_FORM_FEED_REPLACE_OPTIONS: FormFeedReplaceOptions = {
-    mode: 'comment',
+    mode: 'heading',
     startPage: 1,
     startIndex: 1,
     every: 1,
@@ -198,10 +201,16 @@ export function replaceFormFeeds(
             }
         }
 
+        // 标题模式：文末分页符后面没有正文时，不插入「## page n」，直接删掉
+        const dropTrailingHeading =
+            options.mode === 'heading' &&
+            i === ffIndices.length - 1 &&
+            text.slice(ffIndex + 1).trim() === '';
+
         spans.push({
             from,
             to: ffIndex + 1,
-            replacement: buildReplacement(options, page, eol),
+            replacement: dropTrailingHeading ? '' : buildReplacement(options, page, eol),
             removedPageNum,
         });
         page += 1;

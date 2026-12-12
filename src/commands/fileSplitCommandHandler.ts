@@ -48,6 +48,7 @@ export class FileSplitCommandHandler {
             { label: '按长度切分，以标题范围为上下文', value: 'titleContext' },
             { label: '按长度切分，按长度扩展前后文为上下文', value: 'paragraphContext' },
             { label: '按段落切分（翻译用，一项一单元）', value: 'paragraph' },
+            { label: '按分页符切分', description: '在 \\f 处切开', value: 'formFeed' },
         ], { placeHolder: '请选择切分模式', canPickMany: false });
         if (!mode) return;
 
@@ -60,6 +61,9 @@ export class FileSplitCommandHandler {
             options = await this.handleParagraphContextMode(config, options);
         } else if (mode.value === 'paragraph') {
             options = { mode: 'paragraph' };
+        } else if (mode.value === 'formFeed') {
+            options = { mode: 'formFeed' };
+            this.notifyIfNoFormFeed(mainFilePath);
         }
         if (!options) return;
 
@@ -99,7 +103,7 @@ export class FileSplitCommandHandler {
      * 处理文件切分命令
      */
     public async handleFileSplitCommand(
-        mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph',
+        mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph' | 'formFeed',
         editor: vscode.TextEditor,
         document: vscode.TextDocument,
         context: vscode.ExtensionContext
@@ -108,7 +112,7 @@ export class FileSplitCommandHandler {
 
         try {
             let options: {
-                mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph';
+                mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph' | 'formFeed';
                 cutBy?: number;
                 levels?: number[];
                 threshold?: number;
@@ -129,6 +133,9 @@ export class FileSplitCommandHandler {
                 if (!options) return;
             } else if (mode === 'paragraph') {
                 options = { mode: 'paragraph' };
+            } else if (mode === 'formFeed') {
+                options = { mode: 'formFeed' };
+                this.notifyIfNoFormFeed(document.uri.fsPath);
             }
 
             // 调用splitter模块中的handleFileSplit函数
@@ -174,6 +181,21 @@ export class FileSplitCommandHandler {
 
         } catch (error) {
             ErrorUtils.showError(error, '切分文件时出错：');
+        }
+    }
+
+    /** 按分页符切分时，若正文里没有 \\f，提示整篇会落成单独一段。 */
+    private notifyIfNoFormFeed(filePath: string): void {
+        let text: string;
+        try {
+            text = fs.readFileSync(filePath, 'utf8');
+        } catch {
+            return;
+        }
+        if (!text.includes('\f')) {
+            void vscode.window.showWarningMessage(
+                '未发现分页符（\\f），整篇将作为单独一段。'
+            );
         }
     }
 

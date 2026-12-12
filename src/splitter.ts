@@ -354,7 +354,7 @@ function dropLeadingWhitespaceOnlySegments(
 }
 
 export interface SplitOptions {
-    mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph';
+    mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph' | 'formFeed';
     cutBy?: number;
     levels?: number[];
     threshold?: number;
@@ -423,6 +423,23 @@ export function splitIntoTranslationUnits(text: string): string[] {
 }
 
 /**
+ * 按分页符（U+000C / `\f`）切分，一页一项。
+ * 分页符本身不进入片段；去掉每页首尾换行；仅含空白的页丢弃。
+ * 页内空行与行首空格保留（含 pdftotext -layout 的缩进和页脚页码行）。
+ */
+export function splitByFormFeed(text: string): string[] {
+    const normalized = normalizeLineEndings(text);
+    const pages: string[] = [];
+    for (const part of normalized.split('\f')) {
+        const page = part.replace(/^\n+/, '').replace(/\n+$/, '');
+        if (page.trim()) {
+            pages.push(page);
+        }
+    }
+    return pages;
+}
+
+/**
  * 将文本切分并生成JSON和Markdown格式的输出
  * @param text 要切分的文本
  * @param options 切分选项
@@ -462,6 +479,9 @@ export function splitText(
     } else if (options.mode === 'paragraph') {
         // 翻译用：一项一单元（段/标题/代码块）
         segments = splitIntoTranslationUnits(text).map((x) => ({ target: x }));
+    } else if (options.mode === 'formFeed') {
+        // 按分页符（\f）切分，一页一项
+        segments = splitByFormFeed(text).map((x) => ({ target: x }));
     } else {
         // 标题加长度切分：先按标题切分，然后处理长短段落
         let textList = splitMarkdownByTitle(text, options.levels);
@@ -494,7 +514,7 @@ export function splitText(
 export async function handleFileSplit(
     filePath: string,
     options: {
-        mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph';
+        mode: 'length' | 'title' | 'title-length' | 'titleContext' | 'paragraphContext' | 'paragraph' | 'formFeed';
         cutBy?: number;
         levels?: number[];
         threshold?: number;
@@ -551,6 +571,8 @@ export async function handleFileSplit(
             `上下文中保留 target: ${options.includeTargetInContext ? '是' : '否'}\n\n`;
     } else if (options.mode === 'paragraph') {
         statsMessage = `切分模式: 按段落（翻译单元，一项一单元）\n\n`;
+    } else if (options.mode === 'formFeed') {
+        statsMessage = `切分模式: 按分页符（在 \\f 处切开）\n\n`;
     } else {
         statsMessage = `切分模式: 标题加长度切分\n` +
             `标题级别: ${options.levels!.join(',')}\n` +

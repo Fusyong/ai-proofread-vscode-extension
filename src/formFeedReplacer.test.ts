@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    DEFAULT_FORM_FEED_REPLACE_OPTIONS,
     expandFormFeedTemplate,
     precedingPageNumberLineStart,
     replaceFormFeeds,
@@ -49,6 +50,12 @@ describe('precedingPageNumberLineStart', () => {
 });
 
 describe('replaceFormFeeds', () => {
+    it('defaults to heading form ## page n', () => {
+        expect(DEFAULT_FORM_FEED_REPLACE_OPTIONS.mode).toBe('heading');
+        const { text } = replaceFormFeeds('a\fb', DEFAULT_FORM_FEED_REPLACE_OPTIONS);
+        expect(text).toBe('a\n\n## page 1\n\nb');
+    });
+
     it('replaces with HTML comment and blank lines', () => {
         const { text, replacedCount, totalCount } = replaceFormFeeds('a\fb', {
             mode: 'comment',
@@ -97,14 +104,75 @@ describe('replaceFormFeeds', () => {
     });
 
     it('allows negative start page', () => {
-        const { text } = replaceFormFeeds('\f\f', {
+        const { text } = replaceFormFeeds('\f\fx', {
             mode: 'heading',
             startPage: -1,
             startIndex: 1,
             every: 1,
             removePrecedingPageNumber: false,
         });
-        expect(text).toBe('\n\n## page -1\n\n\n\n## page 0\n\n');
+        expect(text).toBe('\n\n## page -1\n\n\n\n## page 0\n\nx');
+    });
+
+    it('deletes a trailing form feed with no following content in heading mode', () => {
+        const { text, replacedCount } = replaceFormFeeds('末页正文\f', {
+            mode: 'heading',
+            startPage: 1,
+            startIndex: 1,
+            every: 1,
+            removePrecedingPageNumber: false,
+        });
+        expect(replacedCount).toBe(1);
+        expect(text).toBe('末页正文');
+    });
+
+    it('deletes only the last trailing form feed and keeps earlier headings', () => {
+        const { text, replacedCount } = replaceFormFeeds('a\fb\f', {
+            mode: 'heading',
+            startPage: 1,
+            startIndex: 1,
+            every: 1,
+            removePrecedingPageNumber: false,
+        });
+        expect(replacedCount).toBe(2);
+        expect(text).toBe('a\n\n## page 1\n\nb');
+    });
+
+    it('treats whitespace after the last form feed as no content', () => {
+        const { text } = replaceFormFeeds('a\fb\f\n\n  ', {
+            mode: 'heading',
+            startPage: 1,
+            startIndex: 1,
+            every: 1,
+            removePrecedingPageNumber: false,
+        });
+        expect(text).toBe('a\n\n## page 1\n\nb\n\n  ');
+    });
+
+    it('still replaces the last form feed in comment mode when nothing follows', () => {
+        const { text } = replaceFormFeeds('末页\f', {
+            mode: 'comment',
+            startPage: 1,
+            startIndex: 1,
+            every: 1,
+            removePrecedingPageNumber: false,
+        });
+        expect(text).toBe('末页\n\n<!--  page 1 -->\n\n');
+    });
+
+    it('drops a trailing heading and its footer page number together', () => {
+        const input = '末页正文\n                                                        17\n\f';
+        const { text, replacedCount, removedPageNumberCount } = replaceFormFeeds(input, {
+            mode: 'heading',
+            startPage: 17,
+            startIndex: 1,
+            every: 1,
+            removePrecedingPageNumber: true,
+        });
+        expect(replacedCount).toBe(1);
+        expect(removedPageNumberCount).toBe(1);
+        expect(text).toBe('末页正文\n');
+        expect(text).not.toContain('## page');
     });
 
     it('starts from the x-th form feed', () => {

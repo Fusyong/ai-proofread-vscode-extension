@@ -94,8 +94,105 @@ export function parseToc(
     return tocItems;
 }
 
+interface TitleSpan {
+    start: number;
+    end: number;
+    /** 拼回后的标题原文（去掉插入的分行，保留行内空格、页码等） */
+    titleText: string;
+}
+
+interface TitleCandidate extends TitleSpan {
+    itemIndex: number;
+    level: number;
+}
+
 /**
- * 根据目录列表在文本文件中标记标题
+ * 从 start 行起找最短的一段连续非空行，使其拼接后与目录项相同。
+ *
+ * 标题里插入的分行符不参与比较（cleanTitle 会去掉空白）。
+ * 清掉后没有新增正文的行（如单独的页码行）不跨越，避免把页码两侧拼成一条。
+ * 只去掉首行已有的 `#` 标记；后续行若自带 `#`，不会并入，以免把相邻标题合成一条。
+ */
+function findTitleSpan(lines: string[], start: number, itemName: string): TitleSpan | null {
+    if (!itemName) {
+        return null;
+    }
+    const first = lines[start];
+    if (first === undefined || first.trim() === '') {
+        return null;
+    }
+
+    let titleText = '';
+    let cleaned = '';
+
+    for (let end = start; end < lines.length; end++) {
+        const trimmed = lines[end].trim();
+        if (!trimmed) {
+            break;
+        }
+
+        const part = end === start ? stripLeadingMarkdownHeading(trimmed) : trimmed;
+        const nextTitle = titleText + part;
+        const nextCleaned = cleanTitle(nextTitle);
+
+        // 这一行只剩页码、点号等被清理掉的字符，或已经偏离目录项
+        if (nextCleaned === cleaned || !itemName.startsWith(nextCleaned)) {
+            break;
+        }
+
+        titleText = nextTitle;
+        cleaned = nextCleaned;
+        if (cleaned === itemName) {
+            return { start, end, titleText };
+        }
+    }
+
+    return null;
+}
+
+function rangesOverlap(a: TitleSpan, b: TitleSpan): boolean {
+    return a.start <= b.end && b.start <= a.end;
+}
+
+/**
+ * 同一段正文可能同时符合长短不同的目录项。优先保留更长的跨行标题；
+ * 长短相同时，靠前的标题优先；完全同一段则用目录中更靠后的级别覆盖。
+ */
+function selectTitleCandidates(candidates: TitleCandidate[]): TitleCandidate[] {
+    const sorted = [...candidates].sort((a, b) => {
+        const lengthDiff = (b.end - b.start) - (a.end - a.start);
+        if (lengthDiff !== 0) {
+            return lengthDiff;
+        }
+        if (a.start !== b.start) {
+            return a.start - b.start;
+        }
+        return b.itemIndex - a.itemIndex;
+    });
+
+    const accepted: TitleCandidate[] = [];
+    for (const candidate of sorted) {
+        if (accepted.some(existing => rangesOverlap(existing, candidate))) {
+            continue;
+        }
+        accepted.push(candidate);
+    }
+    return accepted;
+}
+
+/**
+ * 目录项算作已找到：它自己的匹配被采纳，或同一行范围被另一条同范围目录项覆盖（只改级别）。
+ */
+function itemWasFound(itemIndex: number, candidates: TitleCandidate[], accepted: TitleCandidate[]): boolean {
+    return candidates.some(candidate =>
+        candidate.itemIndex === itemIndex &&
+        accepted.some(match => match.start === candidate.start && match.end === candidate.end)
+    );
+}
+
+/**
+ * 根据目录列表在文本文件中标记标题。
+ * 标题被分行符拆成连续多行时，仍按整条标题匹配，并合并为一行 Markdown 标题。
  * @param textLines 文本行数组
  * @param tocItems 目录项列表
  * @returns 元组，包含标记后的行数组和未找到的目录项列表
@@ -104,33 +201,40 @@ export function markTitles(
     textLines: string[],
     tocItems: TocItem[]
 ): [string[], TocItem[]] {
-    // 创建一个新的数组来存储标记后的行
-    const markedLines = [...textLines];
-    const notFound: TocItem[] = [];
+    const candidates: TitleCandidate[] = [];
 
-    // 标记标题
-    for (const item of tocItems) {
-        const itemName = item.name;
-        const itemLevel = item.level;
-        let found = false;
-
+    tocItems.forEach((item, itemIndex) => {
         for (let i = 0; i < textLines.length; i++) {
-            const line = textLines[i];
-            // 忽略行首已有的 Markdown 标题标记（如 `## `），再清理后比较
-            const titleText = stripLeadingMarkdownHeading(line.trim());
-            const cleanedLine = cleanTitle(titleText);
-
-            if (itemName === cleanedLine) {
-                // 按目录项级别重写标题标记，便于调整已标记过的级别
-                markedLines[i] = `${'#'.repeat(itemLevel)} ${titleText}`;
-                found = true;
-                // 注意：不 break，与 Python 版本保持一致，会标记所有匹配的行
+            const span = findTitleSpan(textLines, i, item.name);
+            if (!span) {
+                continue;
             }
+            candidates.push({
+                ...span,
+                itemIndex,
+                level: item.level,
+            });
         }
+    });
 
-        if (!found) {
-            notFound.push(item);
+    const accepted = selectTitleCandidates(candidates);
+    const notFound = tocItems.filter((_, itemIndex) => !itemWasFound(itemIndex, candidates, accepted));
+
+    const replacement = new Map<number, string>();
+    const skip = new Set<number>();
+    for (const match of accepted) {
+        replacement.set(match.start, `${'#'.repeat(match.level)} ${match.titleText}`);
+        for (let line = match.start + 1; line <= match.end; line++) {
+            skip.add(line);
         }
+    }
+
+    const markedLines: string[] = [];
+    for (let i = 0; i < textLines.length; i++) {
+        if (skip.has(i)) {
+            continue;
+        }
+        markedLines.push(replacement.get(i) ?? textLines[i]);
     }
 
     return [markedLines, notFound];

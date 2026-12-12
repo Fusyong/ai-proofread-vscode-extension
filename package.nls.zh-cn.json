@@ -33,6 +33,7 @@
   "cmd.splitFileWithTitleContext.title": "按长度切分文件，以标题范围为上下文",
   "cmd.splitFileWithParagraphContext.title": "按长度切分文件，按长度扩展前后文为上下文",
   "cmd.splitFileByParagraph.title": "按段落切分文件（翻译用，一项一单元）",
+  "cmd.splitFileByFormFeed.title": "按分页符切分文件",
   "cmd.translateSelectionWithMemory.title": "转换选区（带记忆 · 实验）（旧名）",
   "cmd.translateJsonFile.title": "串行处理 JSON（实验 · 转换记忆）",
   "cmd.cleanTranslationProcessOutput.title": "清理转换过程输出",
