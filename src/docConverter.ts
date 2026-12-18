@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { exec, spawn } from 'child_process';
 import { promisify } from 'util';
 import { FilePathUtils, CommandBuilder } from './utils';
 import { ensurePdfToTextAvailable } from './pdfToTextPath';
+import { enhanceRawWithLayout } from './rawLayoutEnhance';
 
 const execAsync = promisify(exec);
 
@@ -35,6 +37,12 @@ export interface PdfToTextOptions {
 
     // 其他选项
     nodiag?: boolean;  // 丢弃对角线文本
+
+    /**
+     * 仅 raw 模式。用 layout 把同一视觉行里被拆开的相邻行合并。
+     * 未指定时视为开启；用户在询问中选「否」时为 false。
+     */
+    enhanceRaw?: boolean;
 }
 
 /**
@@ -50,7 +58,7 @@ const PRESET_MODES = {
     },
     raw: {
         name: 'raw 模式（内容流顺序）',
-        description: '保持内容流顺序（取决于PDF生成方式）',
+        description: '保持内容流顺序。默认按 layout 合并被拆开的行内文字，可关闭',
         options: {
             layoutMode: 'raw' as const
         }
@@ -616,7 +624,83 @@ export async function collectPdfToTextOptions(fileCount = 1): Promise<PdfToTextO
         }
     }
 
+    if (options.layoutMode === 'raw') {
+        const enhanceChoice = await vscode.window.showQuickPick(
+            [
+                {
+                    label: '是',
+                    description: '默认。按 layout 将同一视觉行中被拆开的相邻行合并',
+                    value: true
+                },
+                {
+                    label: '否',
+                    description: '保留 raw 原文',
+                    value: false
+                }
+            ],
+            {
+                placeHolder: `对照layout模式改善错误分行${scopeHint}`,
+                ignoreFocusOut: true
+            }
+        );
+        if (!enhanceChoice) {
+            return undefined;
+        }
+        options.enhanceRaw = enhanceChoice.value;
+    }
+
     return options;
+}
+
+/**
+ * layout 参照不带 -fixed / -linespacing，避免参照行边界和 raw 所用的正文范围不一致。
+ */
+function buildLayoutReferenceArgs(pdfPath: string, outputPath: string, options: PdfToTextOptions): string[] {
+    const reference: PdfToTextOptions = {
+        layoutMode: 'layout',
+        pageRange: options.pageRange,
+        margins: options.margins,
+        nodiag: options.nodiag
+    };
+    return buildPdfToTextArgs(pdfPath, outputPath, reference);
+}
+
+/**
+ * 再用 -layout 跑一遍，把 raw 里属于同一视觉行的相邻行合并回输出文件。
+ */
+async function enhanceRawOutput(
+    pdfToTextExe: string,
+    pdfPath: string,
+    outputPath: string,
+    options: PdfToTextOptions,
+    channel: vscode.OutputChannel,
+    token?: vscode.CancellationToken
+): Promise<void> {
+    const layoutPath = path.join(
+        os.tmpdir(),
+        `pdftotext-layout-${process.pid}-${Date.now()}.txt`
+    );
+    try {
+        const layoutArgs = buildLayoutReferenceArgs(pdfPath, layoutPath, options);
+        channel.appendLine(formatPdfToTextCommand(pdfToTextExe, layoutArgs));
+        await runPdfToText(pdfToTextExe, layoutArgs, token);
+
+        const rawText = fs.readFileSync(outputPath, 'utf8');
+        const layoutText = fs.readFileSync(layoutPath, 'utf8');
+        const enhanced = enhanceRawWithLayout(rawText, layoutText);
+        if (enhanced.skipped) {
+            channel.appendLine('raw 增强已跳过：raw 与 layout 的分页数量不一致');
+            return;
+        }
+        if (enhanced.text !== rawText) {
+            fs.writeFileSync(outputPath, enhanced.text, 'utf8');
+        }
+        channel.appendLine(`raw 增强：合并了 ${enhanced.mergedCount} 处断行`);
+    } finally {
+        if (fs.existsSync(layoutPath)) {
+            fs.unlinkSync(layoutPath);
+        }
+    }
 }
 
 /**
@@ -655,6 +739,10 @@ export async function convertPdfToMarkdown(
 
         if (!fs.existsSync(outputPath)) {
             throw new Error('pdftotext 已结束，但未生成输出文件');
+        }
+
+        if (options.layoutMode === 'raw' && options.enhanceRaw !== false) {
+            await enhanceRawOutput(pdfToTextExe, pdfPath, outputPath, options, channel, token);
         }
 
         channel.appendLine('完成');
